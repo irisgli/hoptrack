@@ -2,10 +2,27 @@
 // data without exporting anything. Each sync key maps to one hashed file name;
 // only someone holding the key can read or write it.
 import { createHash } from "node:crypto";
-import { get, put } from "@vercel/blob";
+import { get, put, list, del } from "@vercel/blob";
 
 const KEY_RE = /^[A-Za-z0-9_-]{32,80}$/;
 const MAX_BYTES = 3 * 1024 * 1024;
+const KEEP_DAYS = 14;
+const dayOf = (ms) => new Date(ms || 0).toISOString().slice(0, 10);
+
+/**
+ * Daily backups: the first save of a new day copies yesterday's last state to
+ * backups/<hash>/<day>.json, and only the newest KEEP_DAYS snapshots are kept.
+ */
+async function snapshot(hash, current) {
+  if (!current.state) return;
+  const day = dayOf(current.state.updatedAt);
+  if (day === dayOf(Date.now())) return;
+  const prefix = `backups/${hash}/`;
+  await put(`${prefix}${day}.json`, JSON.stringify(current.state), { access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/json" });
+  const { blobs } = await list({ prefix });
+  const old = blobs.sort((a, b) => (a.pathname < b.pathname ? 1 : -1)).slice(KEEP_DAYS);
+  if (old.length) await del(old.map((b) => b.url));
+}
 
 function send(res, code, body) {
   res.statusCode = code;
@@ -38,10 +55,27 @@ export default async function handler(req, res) {
   try { body = await readBody(req); } catch { return send(res, 413, { error: "too big or not JSON" }); }
   const key = String(body.key || "");
   if (!KEY_RE.test(key)) return send(res, 400, { error: "bad sync key" });
-  const path = `sync/${createHash("sha256").update(key).digest("hex")}.json`;
+  const hash = createHash("sha256").update(key).digest("hex");
+  const path = `sync/${hash}.json`;
 
   try {
     if (body.op === "pull") return send(res, 200, await pull(path));
+    if (body.op === "backups") {
+      const { blobs } = await list({ prefix: `backups/${hash}/` });
+      return send(res, 200, { days: blobs.map((b) => b.pathname.split("/").pop().replace(".json", "")).sort().reverse() });
+    }
+    if (body.op === "backup-now") {
+      const current = await pull(path);
+      if (!current.state) return send(res, 404, { error: "nothing saved yet" });
+      await put(`backups/${hash}/${dayOf(Date.now())}.json`, JSON.stringify(current.state), { access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/json" });
+      return send(res, 200, { ok: true });
+    }
+    if (body.op === "restore") {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.day || ""))) return send(res, 400, { error: "bad day" });
+      const r = await get(`backups/${hash}/${body.day}.json`, { access: "private", useCache: false });
+      if (!r || r.statusCode !== 200) return send(res, 404, { error: "no backup for that day" });
+      return send(res, 200, { state: JSON.parse(await new Response(r.stream).text()) });
+    }
     if (body.op === "push") {
       if (!body.state || typeof body.state !== "object") return send(res, 400, { error: "missing state" });
       const json = JSON.stringify(body.state);
@@ -49,6 +83,7 @@ export default async function handler(req, res) {
       // Newest edit wins: refuse to overwrite a copy that was saved more recently.
       const current = await pull(path);
       if (current.state && (current.state.updatedAt || 0) > (body.state.updatedAt || 0)) return send(res, 409, current);
+      await snapshot(hash, current).catch((e) => console.error("backup failed", e && e.message));
       await put(path, json, { access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/json", cacheControlMaxAge: 60 });
       return send(res, 200, { etag: String(body.state.updatedAt || 0) });
     }

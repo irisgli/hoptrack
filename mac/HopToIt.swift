@@ -1,5 +1,6 @@
 // Hop To It for Mac: a menu bar app with a floating window that shows the
 // tracker, with real macOS frosted glass behind it in Glass mode.
+import Carbon.HIToolbox
 import Cocoa
 import ServiceManagement
 import WebKit
@@ -100,8 +101,11 @@ private func menuBarImage() -> NSImage {
 
 // MARK: app
 
+/// The strip along the top of the window: grab it to move the window anywhere.
 final class DragStrip: NSView {
   override var mouseDownCanMoveWindow: Bool { true }
+  override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+  override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate, NSWindowDelegate {
@@ -111,6 +115,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   private var status: NSStatusItem!
   private var pinItem: NSMenuItem!
   private var miniItem: NSMenuItem!
+  private var sideItem: NSMenuItem!
+  private var frameBeforeSidebar: NSRect?
   private var loginItem: NSMenuItem!
   private var isMini = false
   private var fullHeight: CGFloat = 760
@@ -124,8 +130,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     buildMainMenu()
     buildWindow()
     buildStatusItem()
+    registerHotKey()
     show()
   }
+
+  // Option + Command + B shows or hides the window from any app.
+  private var hotKeyRef: EventHotKeyRef?
+  private func registerHotKey() {
+    var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
+      guard let userData = userData else { return noErr }
+      let me = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+      DispatchQueue.main.async { me.toggleFromHotKey() }
+      return noErr
+    }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
+    let id = EventHotKeyID(signature: OSType(0x484F_5054), id: 1)
+    RegisterEventHotKey(UInt32(kVK_ANSI_B), UInt32(cmdKey | optionKey), id, GetApplicationEventTarget(), 0, &hotKeyRef)
+  }
+  func toggleFromHotKey() { toggleWindow() }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
 
@@ -167,7 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     web.navigationDelegate = self
     root.addSubview(web)
 
-    let strip = DragStrip(frame: NSRect(x: 70, y: frame.height - 28, width: frame.width - 70, height: 28))
+    let strip = DragStrip(frame: NSRect(x: 64, y: frame.height - 30, width: frame.width - 64, height: 30))
     strip.autoresizingMask = [.width, .minYMargin]
     root.addSubview(strip)
 
@@ -177,11 +199,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   }
 
   private func buildStatusItem() {
+    // Start near the right side of the menu bar so the icon isn't hidden behind the notch.
+    let positionKey = "NSStatusItem Preferred Position HopToItBunny"
+    if defaults.object(forKey: positionKey) == nil { defaults.set(260, forKey: positionKey) }
     status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    status.autosaveName = "HopToItBunny"
     status.button?.image = menuBarImage()
     status.button?.toolTip = "Hop To It"
     let menu = NSMenu()
-    menu.addItem(withTitle: "Show Hop To It", action: #selector(toggleWindow), keyEquivalent: "")
+    let showItem = menu.addItem(withTitle: "Show Hop To It", action: #selector(toggleWindow), keyEquivalent: "b")
+    showItem.keyEquivalentModifierMask = [.command, .option]
+    sideItem = menu.addItem(withTitle: "Sidebar Mode", action: #selector(toggleSidebar), keyEquivalent: "")
     miniItem = menu.addItem(withTitle: "Mini Mode", action: #selector(toggleMini), keyEquivalent: "")
     pinItem = menu.addItem(withTitle: "Keep on Top", action: #selector(togglePin), keyEquivalent: "")
     loginItem = menu.addItem(withTitle: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
@@ -218,6 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   private func refreshMenu() {
     status.menu?.items.first?.title = window.isVisible ? "Hide Hop To It" : "Show Hop To It"
     miniItem.state = isMini ? .on : .off
+    sideItem.state = frameBeforeSidebar != nil ? .on : .off
     pinItem.state = defaults.bool(forKey: "pinned") ? .on : .off
     loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
   }
@@ -235,6 +264,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     show()
   }
   @objc private func togglePin() { applyPin(!defaults.bool(forKey: "pinned")) }
+  /// Docks the window as a full-height strip on the right edge of the screen, on top of other windows.
+  @objc private func toggleSidebar() {
+    if let previous = frameBeforeSidebar {
+      frameBeforeSidebar = nil
+      window.setFrame(previous, display: true, animate: true)
+      applyPin(defaults.bool(forKey: "pinnedBeforeSidebar"))
+    } else {
+      if isMini { web.evaluateJavaScript("window.hopSetMini && window.hopSetMini(false)") }
+      frameBeforeSidebar = window.frame
+      defaults.set(defaults.bool(forKey: "pinned"), forKey: "pinnedBeforeSidebar")
+      let screen = (window.screen ?? NSScreen.main)!.visibleFrame
+      let width: CGFloat = 380
+      window.setFrame(NSRect(x: screen.maxX - width, y: screen.minY, width: width, height: screen.height), display: true, animate: true)
+      applyPin(true)
+    }
+    show()
+    refreshMenu()
+  }
   @objc private func reload() { web.load(URLRequest(url: siteURL)) }
   @objc private func toggleLogin() {
     do {

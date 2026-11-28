@@ -14,6 +14,8 @@ if (existsSync(envFile)) {
   }
 }
 const sync = (await import("./api/sync.js")).default;
+const chat = (await import("./api/chat.js")).default;
+const photo = (await import("./api/photo.js")).default;
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const port = Number(process.env.PORT || 4188);
@@ -22,6 +24,8 @@ const types = { ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": 
 createServer(async (req, res) => {
   const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
   if (path === "/api/sync") return sync(req, res);
+  if (path === "/api/chat") return chat(req, res);
+  if (path === "/api/photo") return photo(req, res);
   const rel = normalize(path === "/" ? "/index.html" : path).replace(/^(\.\.[/\\])+/, "");
   if (rel.startsWith("/api") || rel.includes("server.mjs") || rel.includes(".env") || rel.startsWith("/node_modules") || rel.startsWith("/.vercel")) { res.statusCode = 404; return res.end("not found"); }
   try {
