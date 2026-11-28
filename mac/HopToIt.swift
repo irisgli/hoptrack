@@ -1,5 +1,5 @@
-// Hop To It for Mac: a menu bar app with a floating window that shows the
-// tracker, with real macOS frosted glass behind it in Glass mode.
+// Hop To It for Mac: a desktop app (Dock icon, normal window) that also keeps a
+// bunny in the menu bar, with real macOS frosted glass behind it in Glass mode.
 import Carbon.HIToolbox
 import Cocoa
 import ServiceManagement
@@ -62,27 +62,48 @@ private func drawBunny(stroke: NSColor, fill: NSColor, blush: NSColor?, width: C
   }
 }
 
-/// Renders a square PNG of the app icon.
-private func iconPNG(size: Int) -> Data? {
+/// Paints one mask layer of the bunny drawing in a solid color.
+private func tinted(_ mask: NSImage, _ color: NSColor) -> NSImage {
+  NSImage(size: mask.size, flipped: false) { r in
+    mask.draw(in: r)
+    color.setFill()
+    r.fill(using: .sourceIn)
+    return true
+  }
+}
+
+private func rgb(_ hex: Int, _ a: CGFloat = 1) -> NSColor {
+  NSColor(red: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: a)
+}
+
+/// Renders a square PNG of the app icon: the bunny drawing on a paper tile, in the paper theme colors.
+private func iconPNG(size: Int, art: URL) -> Data? {
   guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8,
                                    samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                                    bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
   NSGraphicsContext.saveGraphicsState()
-  let ctx = NSGraphicsContext(bitmapImageRep: rep)!
-  NSGraphicsContext.current = ctx
+  NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
   let s = CGFloat(size)
-  let cg = ctx.cgContext
-  cg.translateBy(x: 0, y: s); cg.scaleBy(x: 1, y: -1)
   let inset = s * 100 / 1024, body = s - inset * 2
-  let tile = NSBezierPath(roundedRect: NSRect(x: inset, y: inset, width: body, height: body), xRadius: body * 0.225, yRadius: body * 0.225)
-  NSGradient(colors: [NSColor(red: 1, green: 0.86, blue: 0.91, alpha: 1), NSColor(red: 0.86, green: 0.84, blue: 1, alpha: 1)])!.draw(in: tile, angle: 90)
-  let scale = body * 0.0078
-  cg.saveGState()
-  cg.translateBy(x: s / 2 - 120 * scale, y: s / 2 - 66 * scale + body * 0.03)
-  cg.scaleBy(x: scale, y: scale)
-  drawBunny(stroke: NSColor(red: 0.17, green: 0.16, blue: 0.2, alpha: 1), fill: .white,
-            blush: NSColor(red: 1, green: 0.55, blue: 0.67, alpha: 0.55), width: 4.2, simple: false)
-  cg.restoreGState()
+  let tileRect = NSRect(x: inset, y: inset, width: body, height: body)
+  let tile = NSBezierPath(roundedRect: tileRect, xRadius: body * 0.225, yRadius: body * 0.225)
+  NSGraphicsContext.saveGraphicsState()
+  let shadow = NSShadow()
+  shadow.shadowColor = rgb(0x34465c, 0.22); shadow.shadowBlurRadius = s * 0.02; shadow.shadowOffset = NSSize(width: 0, height: -s * 0.008)
+  shadow.set()
+  rgb(0xfbf8f1).setFill(); tile.fill()
+  NSGraphicsContext.restoreGraphicsState()
+  NSGradient(colors: [rgb(0xe3ebf2), rgb(0xfbf8f1)])!.draw(in: tile, angle: 90)
+  let ink = rgb(0x34465c), btn = rgb(0x6f93b8), solid = rgb(0xffffff)
+  let layers: [(String, NSColor)] = [("fill", solid), ("sleeves", btn.blended(withFraction: 0.66, of: solid)!),
+                                     ("book", btn.blended(withFraction: 0.86, of: solid)!), ("lines", ink)]
+  let h = body * 0.78, w = h * 371 / 440
+  let artRect = NSRect(x: s / 2 - w / 2, y: inset + body * 0.08, width: w, height: h)
+  for (name, color) in layers {
+    if let mask = NSImage(contentsOf: art.appendingPathComponent("mascot-\(name).png")) {
+      tinted(mask, color).draw(in: artRect)
+    }
+  }
   NSGraphicsContext.restoreGraphicsState()
   return rep.representation(using: .png, properties: [:])
 }
@@ -158,13 +179,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
   private func buildWindow() {
     let frame = NSRect(x: 0, y: 0, width: 390, height: fullHeight)
-    window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+    window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
     window.titlebarAppearsTransparent = true
     window.titleVisibility = .hidden
     window.title = "Hop To It"
     window.isMovableByWindowBackground = true
-    window.standardWindowButton(.miniaturizeButton)?.isHidden = true
-    window.standardWindowButton(.zoomButton)?.isHidden = true
     window.minSize = NSSize(width: 300, height: 180)
     window.isReleasedWhenClosed = false
     window.delegate = self
@@ -194,7 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     web.navigationDelegate = self
     root.addSubview(web)
 
-    let strip = DragStrip(frame: NSRect(x: 64, y: frame.height - 30, width: frame.width - 64, height: 30))
+    let strip = DragStrip(frame: NSRect(x: 84, y: frame.height - 30, width: frame.width - 84, height: 30))
     strip.autoresizingMask = [.width, .minYMargin]
     root.addSubview(strip)
 
@@ -231,8 +250,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     let main = NSMenu()
     let appItem = NSMenuItem(); main.addItem(appItem)
     let appMenu = NSMenu()
-    appMenu.addItem(withTitle: "Hide Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    appMenu.addItem(withTitle: "About Hop To It", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    appMenu.addItem(.separator())
     appMenu.addItem(withTitle: "Reload", action: #selector(reload), keyEquivalent: "r").target = self
+    appMenu.addItem(.separator())
+    appMenu.addItem(withTitle: "Hide Hop To It", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    let others = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+    others.keyEquivalentModifierMask = [.command, .option]
+    appMenu.addItem(.separator())
     appMenu.addItem(withTitle: "Quit Hop To It", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     appItem.submenu = appMenu
     let editItem = NSMenuItem(); main.addItem(editItem)
@@ -245,6 +270,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
     edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
     editItem.submenu = edit
+    let viewItem = NSMenuItem(); main.addItem(viewItem)
+    let view = NSMenu(title: "View")
+    view.addItem(withTitle: "Mini Mode", action: #selector(toggleMini), keyEquivalent: "1").target = self
+    view.addItem(withTitle: "Sidebar Mode", action: #selector(toggleSidebar), keyEquivalent: "2").target = self
+    view.addItem(withTitle: "Keep on Top", action: #selector(togglePin), keyEquivalent: "t").target = self
+    viewItem.submenu = view
+    let windowItem = NSMenuItem(); main.addItem(windowItem)
+    let win = NSMenu(title: "Window")
+    win.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+    win.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+    win.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    win.addItem(.separator())
+    win.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+    windowItem.submenu = win
+    NSApp.windowsMenu = win
     NSApp.mainMenu = main
   }
 
@@ -477,19 +517,19 @@ extension AppDelegate: NSMenuDelegate {
 enum Main {
   static func main() {
     let args = CommandLine.arguments
-    if args.count == 3, args[1] == "--icons" {
-      let dir = URL(fileURLWithPath: args[2])
+    if args.count == 4, args[1] == "--icons" {
+      let dir = URL(fileURLWithPath: args[2]), art = URL(fileURLWithPath: args[3])
       try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
       for (name, px) in [("16x16", 16), ("16x16@2x", 32), ("32x32", 32), ("32x32@2x", 64), ("128x128", 128),
                          ("128x128@2x", 256), ("256x256", 256), ("256x256@2x", 512), ("512x512", 512), ("512x512@2x", 1024)] {
-        try? iconPNG(size: px)?.write(to: dir.appendingPathComponent("icon_\(name).png"))
+        try? iconPNG(size: px, art: art)?.write(to: dir.appendingPathComponent("icon_\(name).png"))
       }
       return
     }
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate
-    app.setActivationPolicy(.accessory)
+    app.setActivationPolicy(.regular)
     app.run()
   }
 }
