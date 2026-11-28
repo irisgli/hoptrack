@@ -106,6 +106,55 @@ function runTool(name, input, actions) {
   return "applied";
 }
 
+const PLAN_SYSTEM = `You are Bunny, a warm study buddy. Suggest a realistic plan for today for a college student.
+Use the context: their tracks (with open subtasks), long-term goals with unfinished milestones, and upcoming deadlines.
+Pick 3 to 6 concrete things to do today, favoring what's due soonest and goals that are behind. Prefer existing open subtasks and unfinished milestones over inventing new work.
+Each item belongs to one track (use its id). If it comes from a goal milestone, give that milestone_id, otherwise an empty string. Keep text short and lowercase, like "hashing problems 1-10".
+Call suggest_plan exactly once. The note is one short, kind, lowercase sentence. No emojis, no em dashes.`;
+const PLAN_TOOL = {
+  name: "suggest_plan",
+  description: "Suggest today's plan.",
+  strict: true,
+  input_schema: {
+    type: "object",
+    properties: {
+      items: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { track_id: { type: "string" }, text: { type: "string" }, milestone_id: { type: "string" } },
+          required: ["track_id", "text", "milestone_id"],
+          additionalProperties: false,
+        },
+      },
+      note: { type: "string" },
+    },
+    required: ["items", "note"],
+    additionalProperties: false,
+  },
+};
+const REVIEW_SYSTEM = `You are Bunny, a warm study buddy. Write a short weekly review note for a college student from the numbers given:
+focus hours, best day, the track that slipped, their moods, and goal progress. Two or three short, kind, lowercase sentences:
+one honest observation, one thing to celebrate, one small suggestion for next week. No emojis, no em dashes, no lists.`;
+
+/** One-shot helpers for the morning plan and the weekly note. */
+async function special(client, mode, context) {
+  const content = `Context: ${JSON.stringify(context || {}).slice(0, 20000)}`;
+  if (mode === "plan") {
+    const r = await client.messages.create({
+      model: MODEL, max_tokens: 2000, output_config: { effort: "low" },
+      system: PLAN_SYSTEM, tools: [PLAN_TOOL], messages: [{ role: "user", content: `${content}\n\nWhat should I do today?` }],
+    });
+    const use = r.content.find((b) => b.type === "tool_use" && b.name === "suggest_plan");
+    return use ? { plan: use.input.items.slice(0, 8), note: use.input.note } : { plan: [], note: "nothing to suggest right now." };
+  }
+  const r = await client.messages.create({
+    model: MODEL, max_tokens: 800, output_config: { effort: "low" },
+    system: REVIEW_SYSTEM, messages: [{ role: "user", content }],
+  });
+  return { note: r.content.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim() };
+}
+
 function send(res, code, body) {
   res.statusCode = code;
   res.setHeader("content-type", "application/json");
@@ -136,6 +185,15 @@ export default async function handler(req, res) {
   const owners = String(process.env.HOPTRACK_OWNER_HASHES || "").split(",").map((s) => s.trim()).filter(Boolean);
   if (owners.length && !owners.includes(createHash("sha256").update(key).digest("hex"))) {
     return send(res, 403, { error: "this device isn't linked to your account" });
+  }
+
+  if (body.mode === "plan" || body.mode === "review") {
+    try {
+      return send(res, 200, await special(new Anthropic({ apiKey }), body.mode, body.context));
+    } catch (e) {
+      if (e instanceof Anthropic.APIError) return send(res, 502, { error: `Claude error ${e.status}` });
+      return send(res, 500, { error: "something went wrong" });
+    }
   }
 
   const history = (Array.isArray(body.messages) ? body.messages : [])

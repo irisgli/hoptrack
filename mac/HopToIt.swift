@@ -3,6 +3,7 @@
 import Carbon.HIToolbox
 import Cocoa
 import ServiceManagement
+import UserNotifications
 import WebKit
 
 private let defaultURL = "https://hoptrack-eta.vercel.app/"
@@ -119,6 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   private var frameBeforeSidebar: NSRect?
   private var loginItem: NSMenuItem!
   private var isMini = false
+  fileprivate var barPct = ""
+  fileprivate var barTimer: [String: Any]?
+  fileprivate var barTick: Timer?
   private var fullHeight: CGFloat = 760
   private let defaults = UserDefaults.standard
 
@@ -131,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     buildWindow()
     buildStatusItem()
     registerHotKey()
+    setupNotifications()
     show()
   }
 
@@ -202,7 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     // Start near the right side of the menu bar so the icon isn't hidden behind the notch.
     let positionKey = "NSStatusItem Preferred Position HopToItBunny"
     if defaults.object(forKey: positionKey) == nil { defaults.set(260, forKey: positionKey) }
-    status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     status.autosaveName = "HopToItBunny"
     status.button?.image = menuBarImage()
     status.button?.toolTip = "Hop To It"
@@ -330,6 +335,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
     guard let body = message.body as? [String: Any] else { return }
     if let mini = body["mini"] as? Bool, mini != isMini { setMini(mini) }
+    if let bar = body["menubar"] as? [String: Any] {
+      barPct = bar["pct"] as? String ?? ""
+      barTimer = bar["timer"] as? [String: Any]
+      updateMenuBarText()
+    }
+    if let sch = body["schedule"] as? [String: Any], let id = sch["id"] as? String, let at = sch["at"] as? Double {
+      scheduleNotification(id: id, at: at, title: sch["title"] as? String ?? "hop to it", body: sch["body"] as? String ?? "")
+    }
+    if let id = body["cancel"] as? String {
+      UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+    }
     if let isGlass = body["glass"] as? Bool {
       glass.isHidden = !isGlass
       let dark = body["dark"] as? Bool ?? false
@@ -393,6 +409,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     if !isMini { fullHeight = window.frame.height }
   }
   func windowDidBecomeKey(_ notification: Notification) { refreshMenu() }
+}
+
+// MARK: menu bar text and notifications
+
+extension AppDelegate: UNUserNotificationCenterDelegate {
+  func setupNotifications() {
+    let center = UNUserNotificationCenter.current()
+    center.delegate = self
+    center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    barTick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateMenuBarText() }
+  }
+
+  /// Shows the running timer (or today's %) next to the bunny. Ticks here, so it keeps going with the window hidden.
+  func updateMenuBarText() {
+    guard let button = status?.button else { return }
+    var text = barPct
+    if let t = barTimer, let kind = t["kind"] as? String {
+      let now = Date().timeIntervalSince1970 * 1000
+      let prefix = t["prefix"] as? String ?? ""
+      switch kind {
+      case "down": text = prefix + clockText(max(0, (t["end"] as? Double ?? now) - now) + 999)
+      case "up": text = prefix + clockText(max(0, now - (t["start"] as? Double ?? now)))
+      default: text = t["text"] as? String ?? ""
+      }
+    }
+    let title = text.isEmpty ? "" : " \(text)"
+    if button.title != title {
+      button.attributedTitle = NSAttributedString(string: title, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)])
+      button.imagePosition = title.isEmpty ? .imageOnly : .imageLeft
+    }
+  }
+
+  private func clockText(_ ms: Double) -> String {
+    let s = Int(ms / 1000), h = s / 3600, m = (s % 3600) / 60, sec = s % 60
+    return h > 0 ? String(format: "%d:%02d:%02d", h, m, sec) : String(format: "%02d:%02d", m, sec)
+  }
+
+  func scheduleNotification(id: String, at ms: Double, title: String, body: String) {
+    let wait = ms / 1000 - Date().timeIntervalSince1970
+    guard wait > 1 else { return }
+    let content = UNMutableNotificationContent()
+    content.title = title
+    content.body = body
+    content.sound = .default
+    let request = UNNotificationRequest(identifier: id, content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: wait, repeats: false))
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: [id])
+    center.add(request)
+  }
+
+  func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+    done([.banner, .sound])
+  }
+
+  func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+    DispatchQueue.main.async { self.show() }
+    done()
+  }
 }
 
 extension AppDelegate: NSMenuDelegate {

@@ -27,7 +27,7 @@
   const track = (id, name, unit, target, days, match) => ({ id, name, unit, target, days: [...days], match, subs: [] });
   const defaults = () => ({
     v: 5, name: "iris", good: 70, mascot: null, theme: "paper", updatedAt: 0,
-    colors: { primary: null, secondary: null }, journal: {}, goals: [], chat: [],
+    colors: { primary: null, secondary: null }, journal: {}, goals: [], chat: [], jobs: [], reviews: {}, nudge: { on: false, time: "17:00" },
     profile: { motto: "", school: "UC Berkeley", focusGoal: 4 },
     pomo: { on: true, focus: 25, short: 5, long: 15, every: 4, autoBreak: true, sound: true },
     brk: null, pomoDone: { day: "", n: 0 }, pomoTotal: 0, show: { todos: true, coming: true }, since: todayKey(), mini: false,
@@ -56,6 +56,9 @@
     s.v = 6;
     s.journal = s.journal || {};
     s.goals = s.goals || [];
+    s.jobs = s.jobs || [];
+    s.reviews = s.reviews || {};
+    s.nudge = { ...d.nudge, ...(s.nudge || {}) };
     s.chat = (s.chat || []).filter((m) => !(m.role === "assistant" && /^bunny can't talk right now/.test(m.text)));
     s.show = { ...d.show, ...(s.show || {}) };
     s.tracks = (s.tracks || []).map((t, i) => {
@@ -381,6 +384,40 @@
       $("#dots").innerHTML = segs.map((r) => `<i class="dot ${r >= 1 ? "full" : r > 0 ? "half" : ""}"></i>`).join("");
     }
     renderMini(run);
+    macSync();
+  }
+
+  /* Mac app: menu bar text, pomodoro/break notifications, the daily nudge */
+  const macLast = {};
+  function macPost(slot, payload) {
+    const j = JSON.stringify(payload);
+    if (macLast[slot] === j) return;
+    macLast[slot] = j;
+    mac.postMessage(payload);
+  }
+  function macSync() {
+    if (!mac) return;
+    const tk = todayKey(), ds = dayScore(tk), r = S.running;
+    let timer = null;
+    if (S.brk) timer = S.brk.start ? { kind: "down", end: S.brk.start + S.brk.dur, prefix: "break " } : { kind: "still", text: "break" };
+    else if (r) timer = r.paused != null ? { kind: "still", text: clock(r.dur ? r.dur - r.paused : r.paused) } : r.dur ? { kind: "down", end: r.start + r.dur } : { kind: "up", start: r.start };
+    macPost("bar", { menubar: { pct: ds ? `${Math.round(ds.score * 100)}%` : "", timer } });
+    const want = {};
+    if (r && r.dur && r.paused == null) {
+      const t = S.tracks.find((x) => x.id === r.id);
+      want.pomo = { at: r.start + r.dur, title: "focus done", body: `nice work${t ? ` on ${t.name}` : ""}. time for a little break.` };
+    }
+    if (S.brk && S.brk.start) want.brk = { at: S.brk.start + S.brk.dur, title: "break's over", body: "back to it, you've got this." };
+    if (S.nudge.on) {
+      const [h, m] = String(S.nudge.time || "17:00").split(":").map(Number);
+      const at = new Date(); at.setHours(h, m, 0, 0);
+      const untouched = activeTracks(tk).filter((t) => val(tk, t.id) <= 0).map((t) => t.name);
+      if (untouched.length && at.getTime() > Date.now() + 1000) {
+        const list = untouched.length > 2 ? `${untouched.slice(0, -1).join(", ")} and ${untouched.slice(-1)}` : untouched.join(" and ");
+        want.nudge = { at: at.getTime(), title: "a little nudge from bunny", body: `${list} ${untouched.length > 1 ? "haven't" : "hasn't"} been touched today` };
+      }
+    }
+    ["pomo", "brk", "nudge"].forEach((id) => macPost(id, want[id] ? { schedule: { id, ...want[id] } } : { cancel: id }));
   }
 
   function renderMini(run) {
@@ -400,14 +437,14 @@
     const ed = editing && editing.sid === o.id ? editing.field : null;
     const text = ed === "text"
       ? `<input class="field inline-edit" data-edit="text" data-sid="${o.id}" value="${esc(o.text)}" maxlength="120" aria-label="edit">`
-      : `<button class="txt" data-act="edit-text" data-sid="${o.id}" title="tap to edit">${esc(o.text)}${o.src ? `<small>${esc(o.src)}</small>` : ""}</button>`;
+      : `<button class="txt" data-act="edit-text" data-sid="${o.id}" title="tap to edit">${esc(o.text)}</button>`;
     const time = ed === "mins"
       ? `<input class="numin inline-edit mins" type="number" min="0" data-edit="mins" data-sid="${o.id}" value="${o.mins || ""}" placeholder="min" aria-label="minutes">`
       : `<button class="tchip ${o.mins ? "set" : ""}" data-act="edit-mins" data-sid="${o.id}" aria-label="set time">${o.mins ? fmtMin(o.mins) : "+ time"}</button>`;
     return `<li class="item ${o.done ? "is-done" : ""}" ${list ? `draggable="true" data-drag="${list}" data-sid="${o.id}"` : ""}>
       <button class="check" data-act="${act}-check" data-sid="${o.id}" ${extra} aria-label="toggle ${esc(o.text)}">${I.check}</button>
       ${text}
-      ${o.done ? "" : dueChip(o.due)}
+      ${o.done ? "" : (o.due ? `<button class="duebtn" data-act="edit-due" data-sid="${o.id}" title="change due date">${dueChip(o.due)}</button>` : `<button class="tchip" data-act="edit-due" data-sid="${o.id}" aria-label="set due date">+ due</button>`)}
       ${time}
       <button class="x" data-act="${act}-del" data-sid="${o.id}" ${extra} aria-label="remove">${I.x}</button>
     </li>`;
@@ -464,6 +501,124 @@
     else { m.fraction = sub.msPrev || 0; m.done = m.fraction >= 1; }
     syncGoal(g);
     if (sub.done) setTimeout(() => toast(`${m.text} done · ${g.title.length > 24 ? "goal" : g.title} now ${goalPct(g)}%`), 50);
+  }
+
+  /* this week's deadlines, across every track and misc */
+  function upcoming() {
+    const start = fromKey(todayKey()).getTime(), end = start + 8 * 864e5;
+    const out = [];
+    S.tracks.forEach((t) => t.subs.forEach((x) => { if (!x.done && x.due && x.due < end) out.push({ text: x.text, due: x.due, where: t.name }); }));
+    Object.values(S.plan).forEach((p) => (p.tasks || []).forEach((x) => { if (!x.done && x.due && x.due < end) out.push({ text: x.text, due: x.due, where: "misc" }); }));
+    return out.sort((a, b) => a.due - b.due).slice(0, 10);
+  }
+  function dueStrip() {
+    const items = upcoming();
+    if (!items.length) return "";
+    const label = (ms) => {
+      const days = Math.round((fromKey(dkey(new Date(ms))) - fromKey(todayKey())) / 864e5);
+      return days < 0 ? "late" : days === 0 ? "today" : days === 1 ? "tmrw" : DAY_NAMES[new Date(ms).getDay()];
+    };
+    return `<div class="sec-h">this week</div><div class="duestrip">${items.map((x) => {
+      const l = label(x.due);
+      return `<div class="duecard ${l === "late" || l === "today" ? "hot" : ""}" title="${esc(x.where)}"><b>${l}</b><span>${esc(x.text)}</span></div>`;
+    }).join("")}</div>`;
+  }
+
+  /* job applications: one card per company, tap the pill to move it along */
+  const STAGES = ["applied", "oa", "interview", "offer", "no"];
+  const isJobs = (t) => /job|appl|recruit|intern/i.test(t.name);
+  function jobsUI(t) {
+    const live = S.jobs.filter((j) => j.stage !== "no" || Date.now() - j.updated < 14 * 864e5).sort((a, b) => b.updated - a.updated);
+    const count = (st) => S.jobs.filter((j) => j.stage === st).length;
+    const shown = live.slice(0, jobsAll ? 999 : 6);
+    return `<div class="jobs">
+      ${(() => {
+        const applied = Math.max(Object.values(S.log).reduce((n, row) => n + (row[t.id] || 0), 0), S.jobs.length);
+        return applied ? `<div class="jobsum">${[["applied", applied], ["oa", count("oa")], ["interview", count("interview")], ["offer", count("offer")]].map(([st, n]) => `<span><b>${Math.floor(n)}</b> ${st}</span>`).join("")}</div>` : "";
+      })()}
+      ${shown.length ? `<ul class="subs">${shown.map((j) => `<li class="item job"><span class="txt">${esc(j.company)}</span><button class="stage s-${j.stage}" data-act="job-stage" data-jid="${j.id}" title="tap to move along">${j.stage}</button><button class="x" data-act="job-del" data-jid="${j.id}" aria-label="remove">${I.x}</button></li>`).join("")}</ul>` : ""}
+      ${live.length > 6 && !jobsAll ? `<button class="link" data-act="jobs-all">show all ${live.length}</button>` : ""}
+      <input class="addin" data-add="job" data-id="${t.id}" placeholder="companies to keep an eye on" maxlength="400">
+    </div>`;
+  }
+  let jobsAll = false;
+
+  /* week in review */
+  function weekNumbers() {
+    const days = Array.from({ length: 7 }, (_, i) => dkey(addDays(new Date(), i - 6)));
+    let focus = 0, best = null;
+    days.forEach((k) => {
+      S.tracks.forEach((t) => { if (t.unit === "min") focus += val(k, t.id); });
+      const sc = dayScore(k);
+      if (sc && (!best || sc.score > best.score)) best = { k, score: sc.score };
+    });
+    let slip = null;
+    S.tracks.forEach((t) => {
+      let got = 0, want = 0;
+      days.forEach((k) => { got += val(k, t.id); want += targetFor(t, k); });
+      if (want && (!slip || got / want < slip.r)) slip = { name: t.name, r: got / want };
+    });
+    const moods = {};
+    days.forEach((k) => { const m = S.journal[k] && S.journal[k].mood && moodOf(S.journal[k].mood); if (m) moods[m.id] = (moods[m.id] || 0) + 1; });
+    const topMood = Object.entries(moods).sort((a, b) => b[1] - a[1])[0];
+    return { focus, best, slip, mood: topMood ? topMood[0] : null, weekKey: days[6] };
+  }
+  function reviewCard() {
+    const w = weekNumbers();
+    const note = S.reviews[w.weekKey];
+    return `<div class="post review">
+      <header class="phead"><span class="pdate">your week</span>${w.mood ? `<span class="minimood" title="${w.mood}">${moodFace(w.mood)}</span>` : ""}</header>
+      <div class="rgrid">
+        <div><b>${(w.focus / 60).toFixed(1)}h</b><span>focused</span></div>
+        <div><b>${w.best && w.best.score > 0 ? DAY_NAMES[fromKey(w.best.k).getDay()] : "none"}</b><span>best day</span></div>
+        <div><b>${w.slip && w.slip.r < 0.6 ? esc(w.slip.name) : "nothing"}</b><span>slipped</span></div>
+      </div>
+      ${note ? `<p class="rnote">${esc(note)}</p>` : `<button class="link" data-act="review-note">ask bunny for a note</button>`}
+    </div>`;
+  }
+  async function reviewNote() {
+    const w = weekNumbers();
+    toast("bunny is thinking...");
+    try {
+      const r = await fetch("api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: cloud.key, mode: "review", context: {
+        focus_hours: +(w.focus / 60).toFixed(1), best_day: w.best ? prettyDate(fromKey(w.best.k)) : null, slipped: w.slip ? { track: w.slip.name, percent: Math.round(w.slip.r * 100) } : null,
+        moods: Array.from({ length: 7 }, (_, i) => dkey(addDays(new Date(), i - 6))).map((k) => S.journal[k] && S.journal[k].mood && moodOf(S.journal[k].mood) ? moodOf(S.journal[k].mood).id : null),
+        goals: S.goals.map((g) => ({ title: g.title, percent: goalPct(g) })),
+      } }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "no note");
+      S.reviews[w.weekKey] = j.note; save(); render();
+    } catch (e) { toast(e.message); }
+  }
+
+  /* morning plan from bunny */
+  let planSuggest = null; // { items: [{track_id, text, milestone_id, on}], note }
+  async function planDay() {
+    planSuggest = { loading: true, items: [] }; render();
+    try {
+      const r = await fetch("api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: cloud.key, mode: "plan", context: {
+        today: prettyDate(new Date()),
+        tracks: activeTracks(todayKey()).map((t) => ({ id: t.id, name: t.name, open_subtasks: t.subs.filter((x) => !x.done).map((x) => x.text) })),
+        goals: S.goals.map((g) => ({ title: g.title, percent: goalPct(g), deadline: g.deadline || "", track_ids: S.tracks.filter((t) => t.goalId === g.id).map((t) => t.id),
+          unfinished_milestones: (g.milestones || []).filter((m) => msFrac(m) < 1).map((m) => ({ id: m.id, text: m.text })) })),
+        deadlines: upcoming().map((x) => ({ text: x.text, due: prettyDate(new Date(x.due)), track: x.where })),
+      } }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "no plan");
+      const ids = new Set(S.tracks.map((t) => t.id));
+      planSuggest = { note: j.note, items: (j.plan || []).filter((x) => ids.has(x.track_id)).map((x) => ({ ...x, on: true })) };
+    } catch (e) { planSuggest = null; toast(e.message); }
+    render();
+  }
+  function planUI() {
+    if (!planSuggest) return "";
+    if (planSuggest.loading) return `<div class="post plan"><p class="help">bunny is planning your day...</p></div>`;
+    const name = (id) => (S.tracks.find((t) => t.id === id) || {}).name || "";
+    return `<div class="post plan">
+      ${planSuggest.note ? `<p class="rnote">${esc(planSuggest.note)}</p>` : ""}
+      <ul class="subs">${planSuggest.items.map((x, i) => `<li class="item ${x.on ? "is-on" : ""}"><button class="check ${x.on ? "picked" : ""}" data-act="plan-toggle" data-i="${i}" aria-label="keep">${I.check}</button><span class="txt">${esc(x.text)}</span><span class="tag">${esc(name(x.track_id))}</span></li>`).join("")}</ul>
+      <div class="btns end"><button class="link" data-act="plan-dismiss">not now</button><button class="pill solid" data-act="plan-accept">add to today</button></div>
+    </div>`;
   }
 
   function dayNav(k) {
@@ -804,7 +959,10 @@
 
     const off = S.tracks.filter((t) => targetFor(t, k) <= 0);
     const offLine = off.length ? `<div class="offday">off ${esc(word)}: ${off.map((t) => `<button class="chipbtn" data-act="addback" data-id="${t.id}">+ ${esc(t.name)}</button>`).join("")}</div>` : "";
-    const list = `<div class="sec-h daily-h">daily <small>tap a track to add subtasks</small></div>`
+    const dow = new Date().getDay();
+    const weekLink = isToday && (dow === 0 || dow === 1) ? `<button class="link weeklink" data-act="go-review">your week in review</button>` : "";
+    const list = (isToday ? dueStrip() + weekLink + planUI() : "")
+      + `<div class="sec-h daily-h"><span>daily</span>${isToday && !planSuggest ? `<button class="link plan-btn" data-act="plan-day">plan my day</button>` : ""}</div>`
       + (ts.length ? `<div class="list">${rows}</div>` : `<div class="empty">nothing planned. bring a track back below</div>`);
     return nav + list + (S.show.todos ? taskSec : "") + offLine;
   }
@@ -921,8 +1079,8 @@
       return `<span>${esc(t.name)}</span><span class="n">${amt}</span><div class="tbar"><i style="width:${r * 100}%;background:${t.color}"></i></div>`;
     }).join("");
 
-    return `
-      <div class="stat-grid">
+    return `${reviewCard()}
+      <div class="stat-grid" style="margin-top:14px">
         <div class="stat"><b>${cur}</b><span>day streak</span></div>
         <div class="stat"><b>${(focusMin / 60).toFixed(1)}h</b><span>focused, 7 days</span></div>
         <div class="stat"><b>${avg}%</b><span>avg, 7 days</span></div>
@@ -988,6 +1146,12 @@
         </div>` : `<p class="help">The play button counts up until you stop it.</p>`}
         <div class="btns">${tog("autoBreak", P.autoBreak, "start breaks by themselves")}${tog("sound", P.sound, "chime when time is up")}</div>
       </div>
+
+      ${mac ? `<div class="panelbox">
+        <span class="t">nudge</span>
+        <div class="btns">${tog("nudgeOn", S.nudge.on, "remind me about untouched tracks")}</div>
+        ${S.nudge.on ? `<label class="pref">at <input class="numin time" type="time" data-nudge="time" value="${esc(S.nudge.time)}"></label>` : ""}
+      </div>` : ""}
 
       <div class="panelbox">
         <span class="t">today page</span>
@@ -1191,7 +1355,8 @@
       case "pomo-mode": S.pomo.on = b.dataset.v === "1"; if (S.running) { if (S.pomo.on) S.running.dur = S.pomo.focus * 60e3; else delete S.running.dur; } break;
       case "toggle": {
         const key = b.dataset.k;
-        if (key in S.pomo) S.pomo[key] = !S.pomo[key]; else S.show[key] = !S.show[key];
+        if (key === "nudgeOn") S.nudge.on = !S.nudge.on;
+        else if (key in S.pomo) S.pomo[key] = !S.pomo[key]; else S.show[key] = !S.show[key];
         break;
       }
       case "up": case "down": {
@@ -1301,6 +1466,39 @@
       case "chat-clear": S.chat = []; break;
       case "backups": if (backupDays) { backupDays = null; break; } loadBackups(); return;
       case "restore": restoreBackup(b.dataset.d); return;
+      case "edit-due": {
+        const x = findItem(sid);
+        if (!x) return;
+        const inp = document.createElement("input");
+        inp.type = "date"; inp.className = "hidden-date";
+        inp.value = x.due ? dkey(new Date(x.due)) : "";
+        b.after(inp);
+        inp.addEventListener("change", () => { x.due = inp.value ? fromKey(inp.value).setHours(23, 59) : null; save(); render(); });
+        try { inp.showPicker(); } catch (err) { inp.click(); }
+        return;
+      }
+      case "job-stage": {
+        const j = S.jobs.find((x) => x.id === b.dataset.jid);
+        if (j) { j.stage = STAGES[(STAGES.indexOf(j.stage) + 1) % STAGES.length]; j.updated = Date.now(); if (j.stage === "offer") toast("an offer!! so proud of you"); }
+        break;
+      }
+      case "job-del": S.jobs = S.jobs.filter((x) => x.id !== b.dataset.jid); break;
+      case "jobs-all": jobsAll = true; break;
+      case "review-note": reviewNote(); return;
+      case "go-review": tab = "stats"; break;
+      case "plan-day": planDay(); return;
+      case "plan-toggle": planSuggest.items[+b.dataset.i].on = !planSuggest.items[+b.dataset.i].on; render(); return;
+      case "plan-dismiss": planSuggest = null; render(); return;
+      case "plan-accept": {
+        planSuggest.items.filter((x) => x.on).forEach((x) => {
+          const t = S.tracks.find((y) => y.id === x.track_id);
+          if (!t || t.subs.some((y) => !y.done && y.text.toLowerCase() === x.text.toLowerCase())) return;
+          t.subs.push({ id: uid(), text: x.text, msId: x.milestone_id || undefined, due: null, src: "", done: false, doneOn: null });
+          if (!targetFor(t, todayKey())) dayPlan(todayKey()).targets[t.id] = t.target;
+        });
+        planSuggest = null; toast("added to today");
+        break;
+      }
       case "goal-open": openGoal = openGoal === b.dataset.gid ? null : b.dataset.gid; break;
       case "goal-bar": {
         const g = S.goals.find((x) => x.id === b.dataset.gid);
@@ -1333,7 +1531,12 @@
     if (e.key !== "Enter" || !el.dataset || !el.dataset.add) return;
     const text = el.value.trim();
     if (!text) return;
-    if (el.dataset.add === "goal") {
+    if (el.dataset.add === "job") {
+      // add one or several companies (comma or line separated); counting stays on the + button
+      text.split(/[,\n]+/).map((x) => x.trim()).filter(Boolean).reverse().forEach((company) => {
+        if (!S.jobs.some((j) => j.company.toLowerCase() === company.toLowerCase())) S.jobs.unshift({ id: uid(), company, stage: "applied", added: Date.now(), updated: Date.now() });
+      });
+    } else if (el.dataset.add === "goal") {
       S.goals.push({ id: uid(), title: text, deadline: "", progress: 0, milestones: [], log: [] });
     } else if (el.dataset.add === "ms") {
       const g = S.goals.find((x) => x.id === el.dataset.gid);
@@ -1424,6 +1627,7 @@
       else S.profile[f] = el.value;
       save(); renderHeader(); return;
     }
+    if (el.dataset.nudge) { S.nudge.time = el.value || "17:00"; save(); macSync(); return; }
     if (el.dataset.pomo) {
       const f = el.dataset.pomo;
       const n = Math.max(1, Math.round(Number(el.value) || 0));
