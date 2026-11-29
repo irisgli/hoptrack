@@ -91,6 +91,7 @@ if (/HopToItMac/.test(navigator.userAgent)) document.documentElement.classList.a
   </nav>
 
   <section class="view" id="view"></section>
+  <div class="music" id="music" hidden></div>
 
   <footer class="bar">
     <div class="bar-l">
@@ -102,6 +103,9 @@ if (/HopToItMac/.test(navigator.userAgent)) document.documentElement.classList.a
       </button>
       <button class="ib" id="soundBtn" title="sound on or off" aria-label="toggle sound">
         <svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path class="wave" d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/><path class="mute" d="M16 9.5l5 5M21 9.5l-5 5"/></svg>
+      </button>
+      <button class="ib" id="musicBtn" title="study music" aria-label="study music">
+        <svg viewBox="0 0 24 24"><path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg>
       </button>
       <button class="ib" data-tab="edit" title="customize" aria-label="customize">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>

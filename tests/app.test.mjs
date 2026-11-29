@@ -648,3 +648,136 @@ test("mac mini mode has no band of background under the card", async () => {
   assert.equal(body, card, "the space under the card is the card's color");
   await a.close();
 });
+
+test("leetcode log: crusoe bank, logging how it went counts once per day", async () => {
+  const st = seedState();
+  st.tracks.push(track("leet", "leetcode", "count", 2));
+  const a = await open({ state: st });
+  await a.page.click('.row[data-row="leet"] [data-act="open"]');
+  const s0 = await a.state();
+  assert.equal(s0.lc.probs.filter((p) => p.crusoe).length, 10);
+  const pid = s0.lc.probs[0].id;
+  await a.page.click(`[data-act="lc-pick"][data-pid="${pid}"]`);
+  await a.page.click(`[data-act="lc-log"][data-pid="${pid}"][data-how="solution"]`);
+  await a.page.click(`[data-act="lc-pick"][data-pid="${pid}"]`);
+  await a.page.click(`[data-act="lc-log"][data-pid="${pid}"][data-how="solo"]`);
+  let s = await a.state();
+  assert.deepEqual(s.lc.probs[0].log, [{ on: "2026-11-28", how: "solo" }]);
+  assert.equal(s.log["2026-11-28"].leet, 1);
+  await a.page.fill('.lc [data-add="lc"]', "https://leetcode.com/problems/two-sum/");
+  await a.page.press('.lc [data-add="lc"]', "Enter");
+  s = await a.state();
+  const added = s.lc.probs.find((x) => x.slug === "two-sum");
+  assert.deepEqual([added.name, added.topic, added.diff], ["two sum", "hashing", "E"]);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("leetcode redo queue: answers come back in 2 days, ready after two solo days", async () => {
+  const st = seedState();
+  st.tracks.push(track("leet", "leetcode", "count", 2));
+  st.lc = { topic: "hashing", seeded: true, probs: [
+    { id: "p1", name: "two sum", topic: "hashing", slug: "two-sum", url: "https://leetcode.com/problems/two-sum/", log: [{ on: "2026-11-26", how: "solution" }] },
+    { id: "p2", name: "group anagrams", topic: "hashing", slug: "group-anagrams", url: "https://leetcode.com/problems/group-anagrams/", log: [{ on: "2026-11-20", how: "solo" }] },
+    { id: "p3", name: "valid anagram", topic: "hashing", slug: "valid-anagram", url: "https://leetcode.com/problems/valid-anagram/", log: [{ on: "2026-11-27", how: "hints" }] },
+  ] };
+  const a = await open({ state: st });
+  assert.deepEqual((await a.subsShown("leet")).sort(), ["group anagrams", "two sum"]);
+  await a.page.click('.row[data-row="leet"] [data-act="open"]');
+  await a.page.click('[data-act="lc-pick"][data-pid="p2"]');
+  await a.page.click('[data-act="lc-log"][data-pid="p2"][data-how="solo"]');
+  assert.match(await a.text('[data-act="lc-pick"][data-pid="p2"]'), /ready/);
+  // the hashing topic lists untouched Top Interview 150 problems too, and counts readiness
+  assert.match(await a.text('[data-act="lc-topic"][data-k="hashing"]'), /1\/10/);
+  assert.ok(await a.page.locator('[data-act="lc-pick"][data-pid="ti:ransom-note"]').count());
+  await a.page.click('[data-act="lc-pick"][data-pid="ti:ransom-note"]');
+  await a.page.click('[data-act="lc-log"][data-pid="ti:ransom-note"][data-how="hints"]');
+  const s = await a.state();
+  assert.ok(s.lc.probs.some((p) => p.slug === "ransom-note" && p.log[0].how === "hints"));
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("interview date shows days left and warns when behind pace", async () => {
+  const st = seedState();
+  st.tracks.push(track("leet", "leetcode", "count", 2));
+  st.lc = { topic: "hashing", seeded: false, probs: [], interview: "2026-12-02", from: "2026-11-18" };
+  const a = await open({ state: st });
+  await a.page.click('.row[data-row="leet"] [data-act="open"]');
+  assert.match(await a.text(".lcpace"), /4 days left .* ready 0\/10 .* behind pace/);
+  await a.close();
+});
+
+test("practice exams: logged per class and counted as real output in the wrap", async () => {
+  const st = seedState({ log: { "2026-11-28": { data140: 90 } } });
+  let sent;
+  const a = await open({ state: st, at: new Date("2026-11-28T19:00:00-08:00"), api: { chat: (b) => { sent = b; return { note: "ok" }; } } });
+  await a.page.click('.row[data-row="data140"] [data-act="open"]');
+  await a.page.fill('[data-add="ex"][data-id="data140"]', "fa24 final");
+  await a.page.press('[data-add="ex"][data-id="data140"]', "Enter");
+  await a.page.click('[data-act="ex-check"]');
+  await a.page.fill(".exscore", "82%");
+  await a.page.press(".exscore", "Tab");
+  const s = await a.state();
+  assert.deepEqual([s.exams.data140[0].doneOn, s.exams.data140[0].score], ["2026-11-28", "82%"]);
+  await a.page.click('[data-act="wrap-open"]');
+  assert.match(await a.text(".post.wrap"), /fa24 final \(practice exam, 82%\)/);
+  await a.page.waitForSelector(".post.wrap .rnote");
+  const c = sent.context.classes.find((x) => x.name === "DATA 140");
+  assert.deepEqual([c.minutes_last_7_days, c.practice_exams], [90, "1/1 done"]);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("honest wrap: long hours with little done gets called out, and shows itself at night", async () => {
+  const st = seedState({ log: { "2026-11-28": { cs188: 180 } }, journal: {
+    "2026-11-28": { mood: "meh", title: "", text: "felt productive but kept checking my phone" },
+    "2026-11-27": { mood: "rough", title: "", text: "so tired" },
+  } });
+  let sent;
+  const a = await open({ state: st, at: new Date("2026-11-28T21:30:00-08:00"), api: { chat: (b) => { sent = b; return { note: "three hours, nothing finished." }; } } });
+  assert.match(await a.text(".post.wrap .verdict"), /long, not much to show/);
+  await a.page.waitForSelector(".post.wrap .rnote");
+  assert.equal(sent.mode, "wrap");
+  assert.equal(sent.context.minutes_worked, 180);
+  assert.equal(sent.context.crusoe_bank.length, 10);
+  assert.match(sent.context.journal_today.reflection, /checking my phone/);
+  assert.equal(sent.context.recent_days.length, 6);
+  assert.equal(sent.context.recent_days[0].journal.reflection, "so tired");
+  assert.equal(await a.page.locator(".post.wrap .link[data-act=wrap-note]").count(), 0);
+  await a.page.evaluate(() => { const s = JSON.parse(localStorage.getItem("hoptrack.v1")); s.journal["2026-11-28"].text += ". then did 2 problems"; localStorage.setItem("hoptrack.v1", JSON.stringify(s)); });
+  await a.page.reload(); await a.page.waitForSelector(".post.wrap");
+  assert.match(await a.text(".post.wrap"), /ask bunny again/);
+  await a.page.click('[data-act="wrap-close"]');
+  assert.equal(await a.page.locator(".post.wrap").count(), 0);
+  await a.close();
+});
+
+test("honest wrap: short time with real output reads as efficient", async () => {
+  const st = seedState({ log: { "2026-11-28": { cs188: 40 } } });
+  st.tracks[0].subs = ["q1", "q2", "q3"].map((t, i) => ({ id: `s${i}`, text: t, done: true, doneOn: "2026-11-28" }));
+  const a = await open({ state: st, at: new Date("2026-11-28T19:00:00-08:00") });
+  await a.page.click('[data-act="wrap-open"]');
+  assert.match(await a.text(".post.wrap .verdict"), /short but efficient/);
+  assert.match(await a.text(".post.wrap .rgrid"), /3\s*things done/);
+  await a.close();
+});
+
+test("study music: spotify player opens, takes your playlist, and survives re-renders", async () => {
+  const a = await open();
+  await a.context.route("**/open.spotify.com/**", (r) => r.fulfill({ status: 200, contentType: "text/html", body: "<p>player</p>" }));
+  await a.page.click("#musicBtn");
+  const src = () => a.page.$eval("#music iframe", (f) => f.src);
+  assert.match(await src(), /embed\/playlist\/37i9dQZF1DWZeKCadgRdKQ/);
+  await a.page.click('[data-act="music-edit"]');
+  await a.page.fill("[data-music]", "https://open.spotify.com/playlist/0vvXsWCC9xrXsKd4FyS8kM?si=abc");
+  await a.page.press("[data-music]", "Enter");
+  assert.match(await src(), /embed\/playlist\/0vvXsWCC9xrXsKd4FyS8kM/);
+  await a.page.evaluate(() => { document.querySelector("#music iframe").dataset.keep = "1"; });
+  await a.page.click('[data-tab="goals"]');
+  await a.page.click('[data-tab="today"]');
+  assert.equal(await a.page.$eval("#music iframe", (f) => f.dataset.keep), "1");
+  assert.equal((await a.state()).music.url, "https://open.spotify.com/playlist/0vvXsWCC9xrXsKd4FyS8kM?si=abc");
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});

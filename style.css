@@ -869,3 +869,43 @@ button.pdate:hover { opacity: 1; text-decoration: underline; }
 /* mac app: whatever space is left under the card matches the card, so there's never a band */
 html.mac:not([data-theme="glass"]), html.mac:not([data-theme="glass"]) body { background: var(--card); }
 html.mac:not([data-theme="glass"]) .blobs { display: none; }
+
+/* honest wrap + leetcode log */
+.phead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.verdict { font-size: 14px; font-weight: 700; padding: 2px 12px 3px; border-radius: 999px; background: var(--wash-2); white-space: nowrap; }
+.verdict.v-good { background: var(--btn); color: var(--btn-ink); }
+.verdict.v-ok { background: color-mix(in srgb, var(--btn) 35%, transparent); }
+.verdict.v-low { background: color-mix(in srgb, var(--blush) 70%, transparent); }
+.lc { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.lctopic { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.lctopic .field { flex: 1; }
+.lc a.txt { color: inherit; text-decoration: none; }
+.lc a.txt:hover { text-decoration: underline; }
+.lctag { font-style: normal; font-size: 13px; opacity: .55; white-space: nowrap; }
+.stage.h-solution { background: color-mix(in srgb, var(--blush) 60%, transparent); }
+.stage.h-hints { background: color-mix(in srgb, var(--btn) 40%, transparent); }
+.stage.h-solo { background: var(--btn); color: var(--btn-ink); }
+
+/* study music */
+.music { margin: 4px 0 10px; }
+.music iframe { display: block; width: 100%; height: 152px; border: 0; border-radius: 14px; background: var(--wash); }
+.musicbar { display: flex; justify-content: flex-end; margin-top: 4px; }
+.mctl { display: flex; gap: 14px; align-items: center; flex: 1; justify-content: flex-end; }
+.mctl .field { flex: 1; }
+body.mini .music { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+#musicBtn.on { background: var(--wash-2); }
+.lcpace { margin: 0; font-size: 15px; opacity: .8; }
+.lcpace.hot { opacity: 1; font-weight: 700; color: var(--btn); }
+.lctopics { display: flex; flex-wrap: wrap; gap: 6px; }
+.lctopics .upill small { opacity: .6; font-size: 12px; }
+.lcpick { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; align-items: center; }
+.lcpick .stage { cursor: pointer; }
+.stage.h-redo { background: color-mix(in srgb, var(--blush) 80%, transparent); }
+.stage.h-ready { background: var(--btn); color: var(--btn-ink); }
+.chipbtn.redo { font-size: 12px; padding: 0 8px; margin-right: 6px; }
+.exams { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.exams .sec-h small { opacity: .6; font-size: 13px; }
+.exscore { width: 70px; }
+.lcrow.picking { flex-wrap: wrap; }
+.lcrow.picking .lcpick { flex-basis: 100%; justify-content: flex-start; padding: 4px 0 2px 4px; }
+.exams .sec-h { gap: 10px; flex-wrap: wrap; }

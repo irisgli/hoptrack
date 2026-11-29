@@ -24,10 +24,22 @@
   const todayKey = () => dkey(new Date());
   const shiftKey = (k, n) => dkey(addDays(fromKey(k), n));
 
+  const CRUSOE = [
+    { name: "interval usage with overrides", topic: "intervals", url: "https://www.fastprep.io/problems/crusoe-interval-usage-with-overrides" },
+    { name: "count islands from an encoded grid", topic: "graphs", url: "https://leetcode.com/problems/number-of-islands/" },
+    { name: "print a binary tree with spacing", topic: "trees", url: "https://leetcode.com/problems/print-binary-tree/" },
+    { name: "sudoku solver", topic: "backtracking", url: "https://leetcode.com/problems/sudoku-solver/" },
+    { name: "charge with a price override", topic: "intervals", url: "https://prachub.com/interview-questions/calculate-charge-with-a-single-price-override" },
+    { name: "merge out-of-order intervals", topic: "intervals", url: "https://leetcode.com/problems/merge-intervals/" },
+    { name: "merge overlapping log streams", topic: "intervals", url: "https://leetcode.com/problems/interval-list-intersections/" },
+    { name: "top k strings by frequency", topic: "hashing", url: "https://leetcode.com/problems/top-k-frequent-words/" },
+    { name: "progressive matrix validator", topic: "arrays", url: "https://leetcode.com/problems/valid-sudoku/" },
+    { name: "copy in and out of a byte buffer", topic: "design", url: "https://prachub.com/companies/crusoe/positions/software-engineer" },
+  ];
   const track = (id, name, unit, target, days, match) => ({ id, name, unit, target, days: [...days], match, subs: [] });
   const defaults = () => ({
     v: 5, name: "iris", good: 70, mascot: null, theme: "paper", updatedAt: 0,
-    colors: { primary: null, secondary: null }, journal: {}, goals: [], chat: [], jobs: [], reviews: {}, wraps: {}, reminders: [], focusLog: {}, book: { title: "", page: 0, total: 0 }, booksDone: [], nudge: { on: false, time: "17:00" },
+    colors: { primary: null, secondary: null }, journal: {}, goals: [], chat: [], jobs: [], reviews: {}, wraps: {}, reminders: [], focusLog: {}, lc: { topic: "hashing", probs: [], seeded: false }, music: { url: "", open: false }, exams: {}, book: { title: "", page: 0, total: 0 }, booksDone: [], nudge: { on: false, time: "17:00" },
     profile: { motto: "", school: "UC Berkeley", focusGoal: 4 },
     pomo: { on: true, focus: 25, short: 5, long: 15, every: 4, autoBreak: true, sound: true },
     brk: null, pomoDone: { day: "", n: 0 }, pomoTotal: 0, show: { todos: true, coming: true }, since: todayKey(), mini: false,
@@ -61,6 +73,16 @@
     s.wraps = s.wraps || {};
     s.reminders = s.reminders || [];
     s.focusLog = s.focusLog || {};
+    s.lc = { ...d.lc, ...(s.lc || {}) };
+    s.music = { ...d.music, ...(s.music || {}) };
+    s.exams = s.exams || {};
+    if (!s.lc.seeded) {
+      // the Crusoe final round bank, so prep has a finish line
+      s.lc.probs = CRUSOE.map((x) => ({ id: uid(), ...x, crusoe: true, how: "todo", log: [] })).concat(s.lc.probs || []);
+      s.lc.seeded = true;
+    }
+    // newer Crusoe reports get added to an existing bank
+    CRUSOE.forEach((x) => { if (!s.lc.probs.some((p) => p.crusoe && p.name === x.name)) s.lc.probs.push({ id: uid(), ...x, crusoe: true, how: "todo", log: [] }); });
     s.book = { ...d.book, ...(s.book || {}) };
     s.booksDone = s.booksDone || [];
     s.nudge = { ...d.nudge, ...(s.nudge || {}) };
@@ -615,6 +637,117 @@
   }
   let jobsAll = false;
 
+  /* leetcode: each problem keeps a log of every try (solo, with hints, or after seeing the answer) */
+  const isLeet = (t) => /leet|neet|\blc\b|dsa|algo/i.test(t.name);
+  const HOW_WORD = { todo: "to do", solution: "saw answer", hints: "with hints", solo: "solo" };
+  // LeetCode Top Interview 150, in study plan order: slug|topic|difficulty|title
+  const TI150 = "merge-sorted-array|arrays|E|Merge Sorted Array;remove-element|arrays|E|Remove Element;remove-duplicates-from-sorted-array|arrays|E|Remove Duplicates from Sorted Array;remove-duplicates-from-sorted-array-ii|arrays|M|Remove Duplicates from Sorted Array II;majority-element|arrays|E|Majority Element;rotate-array|arrays|M|Rotate Array;best-time-to-buy-and-sell-stock|arrays|E|Best Time to Buy and Sell Stock;best-time-to-buy-and-sell-stock-ii|arrays|M|Best Time to Buy and Sell Stock II;jump-game|arrays|M|Jump Game;jump-game-ii|arrays|M|Jump Game II;h-index|arrays|M|H-Index;insert-delete-getrandom-o1|arrays|M|Insert Delete GetRandom O(1);product-of-array-except-self|arrays|M|Product of Array Except Self;gas-station|arrays|M|Gas Station;candy|arrays|H|Candy;trapping-rain-water|arrays|H|Trapping Rain Water;roman-to-integer|arrays|E|Roman to Integer;integer-to-roman|arrays|M|Integer to Roman;length-of-last-word|arrays|E|Length of Last Word;longest-common-prefix|arrays|E|Longest Common Prefix;reverse-words-in-a-string|arrays|M|Reverse Words in a String;zigzag-conversion|arrays|M|Zigzag Conversion;find-the-index-of-the-first-occurrence-in-a-string|arrays|E|Find the Index of the First Occurrence in a String;text-justification|arrays|H|Text Justification;valid-palindrome|two pointers|E|Valid Palindrome;is-subsequence|two pointers|E|Is Subsequence;two-sum-ii-input-array-is-sorted|two pointers|M|Two Sum II - Input Array Is Sorted;container-with-most-water|two pointers|M|Container With Most Water;3sum|two pointers|M|3Sum;minimum-size-subarray-sum|sliding window|M|Minimum Size Subarray Sum;longest-substring-without-repeating-characters|sliding window|M|Longest Substring Without Repeating Characters;substring-with-concatenation-of-all-words|sliding window|H|Substring with Concatenation of All Words;minimum-window-substring|sliding window|H|Minimum Window Substring;valid-sudoku|matrix|M|Valid Sudoku;spiral-matrix|matrix|M|Spiral Matrix;rotate-image|matrix|M|Rotate Image;set-matrix-zeroes|matrix|M|Set Matrix Zeroes;game-of-life|matrix|M|Game of Life;ransom-note|hashing|E|Ransom Note;isomorphic-strings|hashing|E|Isomorphic Strings;word-pattern|hashing|E|Word Pattern;valid-anagram|hashing|E|Valid Anagram;group-anagrams|hashing|M|Group Anagrams;two-sum|hashing|E|Two Sum;happy-number|hashing|E|Happy Number;contains-duplicate-ii|hashing|E|Contains Duplicate II;longest-consecutive-sequence|hashing|M|Longest Consecutive Sequence;summary-ranges|intervals|E|Summary Ranges;merge-intervals|intervals|M|Merge Intervals;insert-interval|intervals|M|Insert Interval;minimum-number-of-arrows-to-burst-balloons|intervals|M|Minimum Number of Arrows to Burst Balloons;valid-parentheses|stack|E|Valid Parentheses;simplify-path|stack|M|Simplify Path;min-stack|stack|M|Min Stack;evaluate-reverse-polish-notation|stack|M|Evaluate Reverse Polish Notation;basic-calculator|stack|H|Basic Calculator;linked-list-cycle|linked list|E|Linked List Cycle;add-two-numbers|linked list|M|Add Two Numbers;merge-two-sorted-lists|linked list|E|Merge Two Sorted Lists;copy-list-with-random-pointer|linked list|M|Copy List with Random Pointer;reverse-linked-list-ii|linked list|M|Reverse Linked List II;reverse-nodes-in-k-group|linked list|H|Reverse Nodes in k-Group;remove-nth-node-from-end-of-list|linked list|M|Remove Nth Node From End of List;remove-duplicates-from-sorted-list-ii|linked list|M|Remove Duplicates from Sorted List II;rotate-list|linked list|M|Rotate List;partition-list|linked list|M|Partition List;lru-cache|linked list|M|LRU Cache;maximum-depth-of-binary-tree|trees|E|Maximum Depth of Binary Tree;same-tree|trees|E|Same Tree;invert-binary-tree|trees|E|Invert Binary Tree;symmetric-tree|trees|E|Symmetric Tree;construct-binary-tree-from-preorder-and-inorder-traversal|trees|M|Construct Binary Tree from Preorder and Inorder Traversal;construct-binary-tree-from-inorder-and-postorder-traversal|trees|M|Construct Binary Tree from Inorder and Postorder Traversal;populating-next-right-pointers-in-each-node-ii|trees|M|Populating Next Right Pointers in Each Node II;flatten-binary-tree-to-linked-list|trees|M|Flatten Binary Tree to Linked List;path-sum|trees|E|Path Sum;sum-root-to-leaf-numbers|trees|M|Sum Root to Leaf Numbers;binary-tree-maximum-path-sum|trees|H|Binary Tree Maximum Path Sum;binary-search-tree-iterator|trees|M|Binary Search Tree Iterator;count-complete-tree-nodes|trees|M|Count Complete Tree Nodes;lowest-common-ancestor-of-a-binary-tree|trees|M|Lowest Common Ancestor of a Binary Tree;binary-tree-right-side-view|trees|M|Binary Tree Right Side View;average-of-levels-in-binary-tree|trees|E|Average of Levels in Binary Tree;binary-tree-level-order-traversal|trees|M|Binary Tree Level Order Traversal;binary-tree-zigzag-level-order-traversal|trees|M|Binary Tree Zigzag Level Order Traversal;minimum-absolute-difference-in-bst|trees|E|Minimum Absolute Difference in BST;kth-smallest-element-in-a-bst|trees|M|Kth Smallest Element in a BST;validate-binary-search-tree|trees|M|Validate Binary Search Tree;number-of-islands|graphs|M|Number of Islands;surrounded-regions|graphs|M|Surrounded Regions;clone-graph|graphs|M|Clone Graph;evaluate-division|graphs|M|Evaluate Division;course-schedule|graphs|M|Course Schedule;course-schedule-ii|graphs|M|Course Schedule II;snakes-and-ladders|graphs|M|Snakes and Ladders;minimum-genetic-mutation|graphs|M|Minimum Genetic Mutation;word-ladder|graphs|H|Word Ladder;implement-trie-prefix-tree|trie|M|Implement Trie (Prefix Tree);design-add-and-search-words-data-structure|trie|M|Design Add and Search Words Data Structure;word-search-ii|trie|H|Word Search II;letter-combinations-of-a-phone-number|backtracking|M|Letter Combinations of a Phone Number;combinations|backtracking|M|Combinations;permutations|backtracking|M|Permutations;combination-sum|backtracking|M|Combination Sum;n-queens-ii|backtracking|H|N-Queens II;generate-parentheses|backtracking|M|Generate Parentheses;word-search|backtracking|M|Word Search;convert-sorted-array-to-binary-search-tree|divide and conquer|E|Convert Sorted Array to Binary Search Tree;sort-list|divide and conquer|M|Sort List;construct-quad-tree|divide and conquer|M|Construct Quad Tree;merge-k-sorted-lists|divide and conquer|H|Merge k Sorted Lists;maximum-subarray|dp|M|Maximum Subarray;maximum-sum-circular-subarray|dp|M|Maximum Sum Circular Subarray;search-insert-position|binary search|E|Search Insert Position;search-a-2d-matrix|binary search|M|Search a 2D Matrix;find-peak-element|binary search|M|Find Peak Element;search-in-rotated-sorted-array|binary search|M|Search in Rotated Sorted Array;find-first-and-last-position-of-element-in-sorted-array|binary search|M|Find First and Last Position of Element in Sorted Array;find-minimum-in-rotated-sorted-array|binary search|M|Find Minimum in Rotated Sorted Array;median-of-two-sorted-arrays|binary search|H|Median of Two Sorted Arrays;kth-largest-element-in-an-array|heap|M|Kth Largest Element in an Array;ipo|heap|H|IPO;find-k-pairs-with-smallest-sums|heap|M|Find K Pairs with Smallest Sums;find-median-from-data-stream|heap|H|Find Median from Data Stream;add-binary|bits|E|Add Binary;reverse-bits|bits|E|Reverse Bits;number-of-1-bits|bits|E|Number of 1 Bits;single-number|bits|E|Single Number;single-number-ii|bits|M|Single Number II;bitwise-and-of-numbers-range|bits|M|Bitwise AND of Numbers Range;palindrome-number|math|E|Palindrome Number;plus-one|math|E|Plus One;factorial-trailing-zeroes|math|M|Factorial Trailing Zeroes;sqrtx|math|E|Sqrt(x);powx-n|math|M|Pow(x, n);max-points-on-a-line|math|H|Max Points on a Line;climbing-stairs|dp|E|Climbing Stairs;house-robber|dp|M|House Robber;word-break|dp|M|Word Break;coin-change|dp|M|Coin Change;longest-increasing-subsequence|dp|M|Longest Increasing Subsequence;triangle|dp|M|Triangle;minimum-path-sum|dp|M|Minimum Path Sum;unique-paths-ii|dp|M|Unique Paths II;longest-palindromic-substring|dp|M|Longest Palindromic Substring;interleaving-string|dp|M|Interleaving String;edit-distance|dp|M|Edit Distance;best-time-to-buy-and-sell-stock-iii|dp|H|Best Time to Buy and Sell Stock III;best-time-to-buy-and-sell-stock-iv|dp|H|Best Time to Buy and Sell Stock IV;maximal-square|dp|M|Maximal Square".split(";").map((r) => { const [slug, topic, diff, title] = r.split("|"); return { slug, topic, diff, title }; });
+  const lcToday = (k) => {
+    const out = { solo: 0, hints: 0, solution: 0, names: [] };
+    S.lc.probs.forEach((p) => p.log.forEach((e) => { if (e.on === k) { out[e.how]++; out.names.push(`${p.name} (${HOW_WORD[e.how]})`); } }));
+    return out;
+  };
+  const lcName = (text) => {
+    const m = text.match(/problems\/([a-z0-9-]+)/i);
+    return m ? m[1].replace(/-/g, " ") : text;
+  };
+  const lcSlug = (url) => { const m = String(url || "").match(/leetcode\.com\/problems\/([a-z0-9-]+)/i); return m ? m[1].toLowerCase() : ""; };
+  /**
+   * Redo queue. Interview ready = solved solo on two different days.
+   * After "saw answer" or "with hints" it comes back in 2 days; after the first solo, in 7 days to check it stuck.
+   */
+  const soloDays = (p) => new Set(p.log.filter((e) => e.how === "solo").map((e) => e.on)).size;
+  const isReady = (p) => soloDays(p) >= 2;
+  const lastTry = (p) => p.log.reduce((a, e) => (!a || e.on >= a.on ? e : a), null);
+  function redoOn(p) {
+    if (isReady(p)) return null;
+    const l = lastTry(p);
+    return l ? shiftKey(l.on, l.how === "solo" ? 7 : 2) : null;
+  }
+  const lcDue = (k) => S.lc.probs.filter((p) => { const r = redoOn(p); return r && r <= k && lastTry(p).on < k; });
+  function lcState(p, k) {
+    const today = p.log.find((e) => e.on === k);
+    if (isReady(p)) return ["ready", "ready"];
+    if (today) return [HOW_WORD[today.how], today.how];
+    if (lcDue(k).includes(p)) return ["redo", "redo"];
+    const l = lastTry(p);
+    if (!l) return ["to do", "todo"];
+    if (soloDays(p) === 1) return [`solo once, redo ${dateWord(fromKey(redoOn(p)).getTime())}`, "solo"];
+    return [`${HOW_WORD[l.how]}, redo ${dateWord(fromKey(redoOn(p)).getTime())}`, l.how];
+  }
+  const tiUrl = (slug) => `https://leetcode.com/problems/${slug}/`;
+  const TOPICS = [...new Set(["hashing", ...TI150.map((x) => x.topic), "backtracking"])];
+  /** every problem in a topic: your own plus the Top Interview 150 ones you haven't touched */
+  function topicProbs(topic) {
+    const mine = S.lc.probs.filter((p) => p.topic === topic && !p.crusoe);
+    const have = new Set(S.lc.probs.map((p) => p.slug || lcSlug(p.url)).filter(Boolean));
+    const lib = TI150.filter((x) => x.topic === topic && !have.has(x.slug)).map((x) => ({ id: `ti:${x.slug}`, name: x.title.toLowerCase(), url: tiUrl(x.slug), topic, diff: x.diff, log: [], lib: true }));
+    return { mine, lib };
+  }
+  function topicReady(topic) {
+    const all = S.lc.probs.filter((p) => p.topic === topic);
+    const libLeft = topicProbs(topic).lib.length;
+    return { ready: all.filter(isReady).length, total: all.length + libLeft };
+  }
+  function lcPace() {
+    const bank = S.lc.probs.filter((p) => p.crusoe);
+    const ready = bank.filter(isReady).length;
+    if (!S.lc.interview) return { bank: bank.length, ready, days: null, behind: false };
+    const days = daysUntil(S.lc.interview);
+    const span = Math.max(1, Math.round((fromKey(S.lc.interview) - fromKey(S.lc.from || todayKey())) / 864e5));
+    const expected = bank.length * Math.min(1, Math.max(0, 1 - days / span));
+    return { bank: bank.length, ready, days, behind: ready + 0.5 < Math.floor(expected) };
+  }
+  let lcAll = false, lcPick = null, lcTopicsAll = false;
+  function lcUI(t) {
+    const k = todayKey(), td = lcToday(k), due = lcDue(k), pace = lcPace();
+    const row = (p) => {
+      const [word, cls] = lcState(p, k);
+      const pick = lcPick === p.id;
+      const hasToday = p.log.some((e) => e.on === k);
+      const choices = pick ? `<span class="lcpick">${["solo", "hints", "solution"].map((h) => `<button class="stage h-${h}" data-act="lc-log" data-pid="${p.id}" data-how="${h}">${HOW_WORD[h]}</button>`).join("")}${hasToday ? `<button class="link" data-act="lc-log" data-pid="${p.id}" data-how="clear">undo today</button>` : ""}</span>` : "";
+      return `<li class="item job lcrow ${pick ? "picking" : ""}">${p.url ? `<a class="txt" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.name)}</a>` : `<span class="txt">${esc(p.name)}</span>`}${p.diff ? `<em class="lctag">${p.diff === "E" ? "easy" : p.diff === "M" ? "med" : "hard"}</em>` : p.topic && p.crusoe ? `<em class="lctag">${esc(p.topic)}</em>` : ""}${pick ? choices : `<button class="stage h-${cls}" data-act="lc-pick" data-pid="${p.id}" title="how did it go?">${esc(word)}</button>`}${p.lib ? "" : `<button class="x" data-act="lc-del" data-pid="${p.id}" aria-label="remove ${esc(p.name)}">${I.x}</button>`}</li>`;
+    };
+    const tp = topicProbs(S.lc.topic);
+    const libShown = tp.lib.slice(0, lcAll ? 999 : Math.max(0, 5 - tp.mine.filter((p) => !isReady(p)).length));
+    const n = td.solo + td.hints + td.solution;
+    const readyAll = S.lc.probs.filter(isReady).length;
+    return `<div class="lc">
+      <label class="lctopic">crusoe final round <input class="field" type="date" data-lc="interview" value="${esc(S.lc.interview || "")}" aria-label="interview date"></label>
+      ${pace.days !== null ? `<p class="lcpace ${pace.behind ? "hot" : ""}">${pace.days >= 0 ? `${pace.days} days left` : "done!"} · crusoe bank ready ${pace.ready}/${pace.bank}${pace.behind ? " · behind pace" : ""}</p>` : ""}
+      <div class="jobsum"><span><b>${n}</b> today</span><span><b>${td.solo}</b> solo</span><span><b>${readyAll}</b> interview ready</span></div>
+      ${due.length ? `<div class="sec-h"><span>redo today</span></div><ul class="subs">${due.map(row).join("")}</ul>` : ""}
+      <div class="lctopics">${TOPICS.filter((x) => lcTopicsAll || x === S.lc.topic || S.lc.probs.some((p) => p.topic === x && p.log.length)).map((x) => { const r = topicReady(x); return `<button class="upill ${S.lc.topic === x ? "on" : ""}" data-act="lc-topic" data-k="${esc(x)}">${esc(x)} <small>${r.ready}/${r.total}</small></button>`; }).join("")}<button class="link" data-act="lc-topics">${lcTopicsAll ? "fewer" : "more topics"}</button></div>
+      <div class="sec-h"><span>crusoe bank</span></div><ul class="subs">${S.lc.probs.filter((p) => p.crusoe).map(row).join("")}</ul>
+      <div class="sec-h"><span>${esc(S.lc.topic)}</span></div>
+      <ul class="subs">${[...tp.mine, ...libShown].map(row).join("")}</ul>
+      ${tp.lib.length > libShown.length ? `<button class="link" data-act="lc-all">show all ${tp.mine.length + tp.lib.length} in ${esc(S.lc.topic)}</button>` : ""}
+      <input class="addin" data-add="lc" data-id="${t.id}" placeholder="add a problem (name or link)" maxlength="300">
+    </div>`;
+  }
+  /** Log today's try. Counts once per problem per day on a count track. */
+  function lcLog(pid, how) {
+    const k = todayKey(), t = S.tracks.find(isLeet);
+    let p = S.lc.probs.find((x) => x.id === pid);
+    if (!p && pid.startsWith("ti:")) {
+      const x = TI150.find((y) => y.slug === pid.slice(3));
+      if (!x || how === "clear") return;
+      p = { id: uid(), name: x.title.toLowerCase(), url: tiUrl(x.slug), slug: x.slug, topic: x.topic, diff: x.diff, crusoe: false, how: "todo", log: [] };
+      S.lc.probs.push(p);
+    }
+    if (!p) return;
+    const wasReady = isReady(p);
+    const had = p.log.some((e) => e.on === k);
+    p.log = p.log.filter((e) => e.on !== k);
+    if (how !== "clear") p.log.push({ on: k, how });
+    const has = how !== "clear";
+    p.how = (lastTry(p) || { how: "todo" }).how;
+    if (t && t.unit === "count" && had !== has) setVal(k, t.id, stored(k, t.id) + (has ? 1 : -1));
+    if (!wasReady && isReady(p)) toast(`${p.name} is interview ready!`);
+    else if (how === "solo") toast("solo! it'll come back in a week to make sure it stuck");
+    else if (has) toast("it'll come back in 2 days");
+  }
+
   /* job finder: open roles you haven't applied to */
   const finder = { kind: "coop", data: null, loading: false, more: false, err: "" };
   async function loadFinder() {
@@ -942,6 +1075,20 @@
     return n;
   }
   const shortCourse = (c) => String(c || "").replace(/\s+(LEC|DIS|LAB|SEM)\b.*$/i, "").replace(/\s+(FA|SP|SU)\d{2}$/i, "").replace(/\s+(Fall|Spring|Summer)\s+\d{4}$/i, "").trim();
+  /* finals: practice exams per class, plus how much the class actually got this week */
+  const isCourse = (t) => t.unit === "min" && /\d/.test(`${t.name} ${t.match || ""}`);
+  const weekMin = (t, k = todayKey()) => Array.from({ length: 7 }, (_, i) => val(shiftKey(k, -i), t.id)).reduce((a, b) => a + b, 0);
+  const finalFor = (t) => S.reminders.filter((r) => r.exam && /final/i.test(r.text) && r.text.toLowerCase().startsWith(t.name.toLowerCase()) && r.on && daysUntil(r.on) >= 0).sort((a, b) => (a.on < b.on ? -1 : 1))[0];
+  const examsOf = (t) => (S.exams[t.id] = S.exams[t.id] || []);
+  function examsUI(t) {
+    const list = examsOf(t), fin = finalFor(t);
+    const done = list.filter((x) => x.doneOn).length;
+    return `<div class="exams">
+      <div class="sec-h"><span>practice exams${list.length ? ` <small>${done}/${list.length} done</small>` : ""}</span><small>${fmtMin(weekMin(t))} this week${fin ? ` · final in ${daysUntil(fin.on)}d` : ""}</small></div>
+      ${list.length ? `<ul class="subs">${list.map((x) => `<li class="item ${x.doneOn ? "done" : ""}"><button class="check mini" data-act="ex-check" data-id="${t.id}" data-eid="${x.id}" aria-label="finished ${esc(x.name)}">${I.check}</button><span class="txt">${esc(x.name)}</span>${x.doneOn ? `<input class="numin exscore" data-ex="score" data-id="${t.id}" data-eid="${x.id}" value="${esc(x.score || "")}" placeholder="score" maxlength="12" aria-label="score for ${esc(x.name)}">` : ""}<button class="x" data-act="ex-del" data-id="${t.id}" data-eid="${x.id}" aria-label="remove ${esc(x.name)}">${I.x}</button></li>`).join("")}</ul>` : ""}
+      <input class="addin" data-add="ex" data-id="${t.id}" placeholder="add a practice exam (like fa24 final)" maxlength="80">
+    </div>`;
+  }
   function edNewsUI(t) {
     const list = school.news.filter((n) => trackForCourse(n.course) === t).slice(0, 3);
     if (!list.length) return "";
@@ -966,6 +1113,12 @@
 
   /* end of day wrap */
   let wrapOpen = false;
+  const focusOn = (k) => S.tracks.reduce((n, t) => n + (t.unit === "min" ? val(k, t.id) : ((S.focusLog[k] || {})[t.id] || 0)), 0);
+  /**
+   * The honest part: how much time went in, and what came out of it.
+   * Output points: a subtask 1, a misc to-do 0.5, a leetcode problem 1 solo / 0.75 with hints / 0.4 after the answer,
+   * each tap on another count track (like job apps) 0.5.
+   */
   function wrapFacts(k) {
     const ts = activeTracks(k);
     const hit = ts.filter((t) => ratio(t, k) >= 1).map((t) => t.name);
@@ -974,38 +1127,91 @@
     S.tracks.forEach((t) => t.subs.forEach((x) => { if (x.done && x.doneOn === k) subs.push(x.text); }));
     const todos = peekPlan(k).tasks.filter((x) => x.done).map((x) => x.text);
     const carry = peekPlan(k).tasks.filter((x) => !x.done && !x.due).map((x) => x.text);
-    let focus = 0;
-    S.tracks.forEach((t) => { focus += t.unit === "min" ? val(k, t.id) : ((S.focusLog[k] || {})[t.id] || 0); });
-    return { hit, short, subs, todos, carry, focus };
+    const focus = focusOn(k);
+    const planned = ts.filter((t) => t.unit === "min").reduce((n, t) => n + targetFor(t, k), 0);
+    const prev = Array.from({ length: 7 }, (_, i) => focusOn(shiftKey(k, -1 - i)));
+    const avg = prev.reduce((a, b) => a + b, 0) / 7;
+    const lc = lcToday(k);
+    const counts = S.tracks.filter((t) => t.unit === "count" && !isLeet(t)).reduce((n, t) => n + stored(k, t.id), 0);
+    // problems counted with + but not logged in the list still count, like "with hints"
+    const lt = S.tracks.find(isLeet);
+    const lcExtra = lt ? Math.max(0, Math.floor(stored(k, lt.id)) - (lc.solo + lc.hints + lc.solution)) : 0;
+    // a finished practice exam is the best finals output there is
+    const exams = [];
+    S.tracks.forEach((t) => (S.exams[t.id] || []).forEach((x) => { if (x.doneOn === k) exams.push(`${t.name} ${x.name} (practice exam${x.score ? `, ${x.score}` : ""})`); }));
+    const points = exams.length * 2 + subs.length + todos.length * 0.5 + lc.solo + (lc.hints + lcExtra) * 0.75 + lc.solution * 0.4 + counts * 0.5;
+    const things = exams.length + subs.length + todos.length + lc.solo + lc.hints + lc.solution + lcExtra + Math.floor(counts);
+    const perHour = focus > 0 ? points / (focus / 60) : 0;
+    const want = planned || 120;
+    let verdict;
+    if (focus < 20 && points < 1) verdict = ["barely started", "low"];
+    else if (focus < want * 0.5) verdict = points >= 3 ? ["short but efficient", "ok"] : ["not enough focus", "low"];
+    else if (perHour < 0.5) verdict = ["long, not much to show", "low"];
+    else if (focus >= want * 0.8) verdict = ["solid day", "good"];
+    else verdict = ["okay day", "ok"];
+    return { hit, short, subs, todos, carry, focus, planned, avg, lc, counts, points, things, perHour, verdict, exams };
   }
+  /** What you wrote that day: mood, title and reflection, trimmed. null if nothing. */
+  function journalFor(k, max) {
+    const e = S.journal[k];
+    if (!e) return null;
+    const m = e.mood && moodOf(e.mood);
+    const text = String(e.text || "").trim();
+    if (!m && !text && !e.title) return null;
+    return { mood: m ? m.id : null, title: e.title || "", reflection: text.length > max ? text.slice(0, max) + "..." : text };
+  }
+  const journalSig = (k) => { const j = journalFor(k, 1e5); return j ? `${j.mood}|${j.title}|${j.reflection.length}|${j.reflection.slice(-40)}` : ""; };
+  const nextFinal = () => S.reminders.filter((r) => r.exam && /final/i.test(r.text) && r.on && daysUntil(r.on) >= 0).sort((a, b) => (a.on < b.on ? -1 : 1))[0];
+  let wrapAsked = "";
   function wrapUI() {
-    if (!wrapOpen) return "";
-    const k = todayKey(), f = wrapFacts(k), note = S.wraps[k];
-    const done = [...f.hit, ...f.subs, ...f.todos];
+    const k = todayKey();
+    if (!(wrapOpen || (new Date().getHours() >= 21 && S.wrapShut !== k))) return "";
+    const f = wrapFacts(k), note = S.wraps[k];
+    const done = [...f.exams, ...f.subs, ...f.todos, ...f.lc.names];
+    const vs = f.avg >= 10 ? Math.round((f.focus / f.avg - 1) * 100) : null;
+    if (!note && wrapAsked !== k && cloud.key) { wrapAsked = k; setTimeout(wrapNote, 0); }
     return `<div class="post wrap">
-      <header class="phead"><span class="pdate">today, wrapped</span></header>
+      <header class="phead"><span class="pdate">today, honestly</span><span class="verdict v-${f.verdict[1]}">${f.verdict[0]}</span></header>
       <div class="rgrid">
-        <div><b>${f.hit.length}/${f.hit.length + f.short.length}</b><span>tracks hit</span></div>
-        <div><b>${f.subs.length + f.todos.length}</b><span>things done</span></div>
-        <div><b>${fmtMin(f.focus)}</b><span>focused</span></div>
+        <div><b>${fmtMin(f.focus)}</b><span>${f.planned ? `of ${fmtMin(f.planned)} planned` : "worked"}</span></div>
+        <div><b>${f.things}</b><span>things done</span></div>
+        <div><b>${vs === null ? "-" : `${vs > 0 ? "+" : ""}${vs}%`}</b><span>vs your week</span></div>
       </div>
       ${done.length ? `<ul class="wlist">${done.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
       ${f.carry.length ? `<p class="wcarry">moving to tomorrow: ${f.carry.map(esc).join(", ")}</p>` : ""}
-      ${note ? `<p class="rnote">${esc(note)}</p>` : `<button class="link" data-act="wrap-note">ask bunny for a note</button>`}
+      ${note ? `<p class="rnote">${esc(note)}</p>` : `<button class="link" data-act="wrap-note">ask bunny how today went</button>`}
+      ${note && (S.wrapJn || {})[k] !== journalSig(k) ? `<button class="link" data-act="wrap-note">you wrote in your journal since. ask bunny again</button>` : ""}
       <div class="btns end"><button class="pill solid" data-act="wrap-close">goodnight</button></div>
     </div>`;
   }
   async function wrapNote() {
-    const k = todayKey(), f = wrapFacts(k);
-    toast("bunny is thinking...");
+    const k = todayKey(), f = wrapFacts(k), fin = nextFinal();
+    const bank = S.lc.probs.filter((p) => p.crusoe);
+    toast("bunny is looking at your day...");
     try {
       const r = await fetch("api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: cloud.key, mode: "wrap", context: {
-        tracks_hit: f.hit, tracks_short: f.short, subtasks_done: f.subs, todos_done: f.todos, carrying_over: f.carry, focus_minutes: Math.round(f.focus),
-        mood: S.journal[k] && S.journal[k].mood ? S.journal[k].mood : null,
+        minutes_worked: Math.round(f.focus), minutes_planned: Math.round(f.planned), avg_minutes_last_7_days: Math.round(f.avg),
+        minutes_by_track: Object.fromEntries(S.tracks.map((t) => [t.name, Math.round(t.unit === "min" ? val(k, t.id) : ((S.focusLog[k] || {})[t.id] || 0))]).filter((x) => x[1] > 0)),
+        verdict: f.verdict[0], output_points: Math.round(f.points * 10) / 10, output_per_hour: Math.round(f.perHour * 100) / 100,
+        tracks_hit: f.hit, tracks_short: f.short, subtasks_done: f.subs, todos_done: f.todos, carrying_over: f.carry,
+        leetcode_today: f.lc.names, leetcode_topic: S.lc.topic,
+        crusoe_bank: bank.map((p) => `${p.name} [${p.topic}]: ${lcState(p, k)[0]}`),
+        practice_exams_today: f.exams,
+        interview: (() => { const pc = lcPace(); return pc.days === null ? null : { days_left: pc.days, crusoe_bank_ready: `${pc.ready}/${pc.bank}`, behind_pace: pc.behind }; })(),
+        interview_ready_total: S.lc.probs.filter(isReady).length,
+        topic_readiness: Object.fromEntries(TOPICS.map((x) => { const r = topicReady(x); return [x, `${r.ready}/${r.total} ready`]; })),
+        redo_due_tomorrow: lcDue(shiftKey(k, 1)).map((p) => p.name),
+        classes: S.tracks.filter(isCourse).map((t) => { const fin = finalFor(t), ex = S.exams[t.id] || []; return { name: t.name, minutes_last_7_days: Math.round(weekMin(t, k)), final_in_days: fin ? daysUntil(fin.on) : null, practice_exams: `${ex.filter((x) => x.doneOn).length}/${ex.length} done`, scores: ex.filter((x) => x.score).map((x) => `${x.name}: ${x.score}`) }; }),
+        days_to_final: fin ? { exam: fin.text, days: daysUntil(fin.on) } : null,
+        journal_today: journalFor(k, 3000),
+        recent_days: Array.from({ length: 6 }, (_, i) => {
+          const d = shiftKey(k, -1 - i), pf = wrapFacts(d), jn = journalFor(d, 500);
+          return { day: dayWord(d), minutes: Math.round(pf.focus), things_done: pf.things, verdict: pf.verdict[0], ...(jn ? { journal: jn } : {}) };
+        }),
       } }) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "no note");
-      S.wraps[k] = j.note; save(); render();
+      S.wraps[k] = j.note; S.wrapJn = { [k]: journalSig(k) }; save(); render();
     } catch (e) { toast(e.message); }
   }
   function moveToTomorrow() {
@@ -1453,7 +1659,7 @@
       const subs = openSubs(t, k);
       const left = subs.filter((s) => !s.done);
       // every open subtask, each on its own sub-bullet line
-      const book = isReading(t) ? bookLine() : "";
+      const book = (isReading(t) ? bookLine() : "") + (isLeet(t) && isToday ? lcDue(k).map((p) => `<div class="nextsub"><button class="chipbtn redo" data-act="open" data-id="${t.id}">redo</button><span class="ntxt">${esc(p.name)}</span></div>`).join("") : "");
       const nextLine = open !== t.id && (left.length || book)
         ? `<div class="sublist">${book}${left.map((x) => `<div class="nextsub" draggable="true" data-drag="sub:${t.id}" data-sid="${x.id}"><button class="check mini" data-act="sub-check" data-id="${t.id}" data-sid="${x.id}" aria-label="finish ${esc(x.text)}">${I.check}</button><span class="ntxt">${esc(x.text)}</span>${x.mins ? `<span class="more">${fmtMin(x.mins)}</span>` : ""}</div>`).join("")}</div>`
         : "";
@@ -1467,6 +1673,8 @@
       const panel = isOpen ? `<div class="panel" style="--c:${t.color}">
           ${isReading(t) ? bookUI() : ""}
           ${isJobs(t) ? finderUI() : ""}
+          ${isLeet(t) ? lcUI(t) : ""}
+          ${isCourse(t) ? examsUI(t) : ""}
           ${edNewsUI(t)}
           ${subs.length ? `<ul class="subs">${subs.map((s) => itemRow(s, "sub", `data-id="${t.id}"`, `sub:${t.id}`)).join("")}</ul>` : ""}
           <input class="addin" data-add="sub" data-id="${t.id}" placeholder="add a subtask" maxlength="120">
@@ -1508,8 +1716,9 @@
     const list = (isToday ? remindersUI() + dueStrip() + weekLink + planUI() : "")
       + `<div class="sec-h daily-h"><span>daily</span>${isToday && !planSuggest ? `<button class="link plan-btn" data-act="plan-day">plan my day</button>` : ""}</div>`
       + (ts.length ? `<div class="list">${rows}</div>` : `<div class="empty">nothing planned. bring a track back below</div>`);
-    const wrapBtn = isToday && !wrapOpen && new Date().getHours() >= 17 ? `<button class="link wrapbtn" data-act="wrap-open">wrap up today</button>` : "";
-    return nav + (isToday ? wrapUI() : "") + list + (S.show.todos ? taskSec : "") + offLine + wrapBtn;
+    const wrap = isToday ? wrapUI() : "";
+    const wrapBtn = isToday && !wrap && new Date().getHours() >= 17 ? `<button class="link wrapbtn" data-act="wrap-open">how did today go?</button>` : "";
+    return nav + wrap + list + (S.show.todos ? taskSec : "") + offLine + wrapBtn;
   }
 
   /* stats */
@@ -1808,6 +2017,33 @@
       else { const m = $("#mascot"); av.className = `avatar ${m.className}`; av.style.cssText = m.style.cssText; av.innerHTML = m.innerHTML; }
     }
     $("#soundBtn").classList.toggle("muted", !S.pomo.sound);
+    renderMusic();
+  }
+
+  /* study music: a Spotify player that lives outside the view, so re-rendering never stops the song */
+  const DEEP_FOCUS = "https://open.spotify.com/playlist/37i9dQZF1DWZeKCadgRdKQ";
+  /** Spotify link (or spotify: uri) to { type, id }, or null. */
+  function spotifyRef(url) {
+    const m = String(url || "").match(/(?:open\.spotify\.com\/(?:intl-[a-z-]+\/)?|spotify:)(playlist|album|track|artist|show|episode)[/:]([A-Za-z0-9]{10,})/);
+    return m ? { type: m[1], id: m[2] } : null;
+  }
+  let musicEditing = false;
+  function renderMusic() {
+    const box = $("#music");
+    $("#musicBtn").classList.toggle("on", S.music.open);
+    box.hidden = !S.music.open;
+    if (!S.music.open) return;
+    const ref = spotifyRef(S.music.url || DEEP_FOCUS);
+    const src = `https://open.spotify.com/embed/${ref.type}/${ref.id}?utm_source=generator&theme=0`;
+    const ifr = box.querySelector("iframe");
+    if (!ifr || ifr.dataset.src !== src) {
+      box.innerHTML = `<iframe data-src="${src}" src="${src}" height="152" frameborder="0" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy" title="spotify player"></iframe>
+        <div class="musicbar"><span class="mctl"></span></div>`;
+    }
+    box.querySelector(".mctl").innerHTML = musicEditing
+      ? `<input class="field" data-music="url" placeholder="paste a spotify playlist link" aria-label="spotify link">`
+      : `<a class="link" href="spotify:${ref.type}:${ref.id}">open in spotify</a><button class="link" data-act="music-edit">${S.music.url ? "change playlist" : "use my playlist"}</button>`;
+    if (musicEditing) { const f = box.querySelector("[data-music]"); if (f && document.activeElement !== f) f.focus(); }
   }
 
   function tick() {
@@ -2057,6 +2293,14 @@
       }
       case "job-del": S.jobs = S.jobs.filter((x) => x.id !== b.dataset.jid); break;
       case "jobs-all": jobsAll = true; break;
+      case "ex-check": { const x = examsOf(t).find((y) => y.id === b.dataset.eid); if (x) { x.doneOn = x.doneOn ? null : todayKey(); if (x.doneOn) toast("practice exam done! add your score"); } break; }
+      case "ex-del": S.exams[id] = examsOf(t).filter((y) => y.id !== b.dataset.eid); break;
+      case "lc-pick": lcPick = lcPick === b.dataset.pid ? null : b.dataset.pid; break;
+      case "lc-log": lcLog(b.dataset.pid, b.dataset.how); lcPick = null; break;
+      case "lc-topic": S.lc.topic = b.dataset.k; lcAll = false; lcTopicsAll = false; break;
+      case "lc-topics": lcTopicsAll = !lcTopicsAll; break;
+      case "lc-del": S.lc.probs = S.lc.probs.filter((x) => x.id !== b.dataset.pid); break;
+      case "lc-all": lcAll = true; break;
       case "finder-kind": finder.kind = b.dataset.k; finder.data = null; finder.more = false; break;
       case "finder-more": finder.more = true; break;
       case "finder-applied": case "finder-hide": {
@@ -2137,7 +2381,7 @@
       case "gs-pw": gsPw = true; break;
       case "wrap-open": wrapOpen = true; window.scrollTo({ top: 0, behavior: "smooth" }); break;
       case "wrap-note": wrapNote(); return;
-      case "wrap-close": { const n = moveToTomorrow(); wrapOpen = false; toast(n ? `moved ${n} to tomorrow. goodnight` : "goodnight"); break; }
+      case "wrap-close": { const n = moveToTomorrow(); wrapOpen = false; S.wrapShut = todayKey(); toast(n ? `moved ${n} to tomorrow. goodnight` : "goodnight"); break; }
       case "book-new":
         S.booksDone.push({ title: S.book.title, total: S.book.total, on: todayKey() });
         S.book = { title: "", page: 0, total: 0 };
@@ -2198,6 +2442,13 @@
       text.split(/[,\n]+/).map((x) => x.trim()).filter(Boolean).reverse().forEach((company) => {
         if (!S.jobs.some((j) => j.company.toLowerCase() === company.toLowerCase())) S.jobs.unshift({ id: uid(), company, stage: "applied", added: Date.now(), updated: Date.now() });
       });
+    } else if (el.dataset.add === "ex") {
+      const t = S.tracks.find((x) => x.id === el.dataset.id);
+      if (t) examsOf(t).push({ id: uid(), name: text, doneOn: null, score: "" });
+    } else if (el.dataset.add === "lc") {
+      const url = /^https?:\/\//.test(text) ? text : "";
+      const slug = lcSlug(url), x = slug && TI150.find((y) => y.slug === slug);
+      if (!(slug && S.lc.probs.some((p) => (p.slug || lcSlug(p.url)) === slug))) S.lc.probs.push({ id: uid(), name: x ? x.title.toLowerCase() : lcName(text).slice(0, 80), url, slug, topic: x ? x.topic : S.lc.topic, diff: x ? x.diff : "", crusoe: false, how: "todo", log: [] });
     } else if (el.dataset.add === "goal") {
       S.goals.push({ id: uid(), title: text, deadline: "", progress: 0, milestones: [], log: [] });
     } else if (el.dataset.add === "ms") {
@@ -2224,6 +2475,8 @@
       if (f === "page" && S.book.total && S.book.page >= S.book.total) toast(`finished ${S.book.title || "your book"}!`);
       save(); render(); return;
     }
+    if (el.dataset && el.dataset.ex === "score") { const x = (S.exams[el.dataset.id] || []).find((y) => y.id === el.dataset.eid); if (x) x.score = el.value.trim(); save(); return; }
+    if (el.dataset && el.dataset.lc === "interview") { S.lc.interview = el.value || ""; S.lc.from = el.value ? todayKey() : ""; save(); render(); return; }
     if (!el.dataset || !el.dataset.pf) return;
     const t = S.tracks.find((x) => x.id === el.dataset.id);
     const n = Math.max(0, Number(el.value) || 0);
@@ -2470,6 +2723,18 @@
   });
   document.addEventListener("click", (e) => { if (e.target.closest("button, [data-act], [data-tab]")) taps.play("click"); });
 
+  $("#musicBtn").addEventListener("click", () => { S.music.open = !S.music.open; musicEditing = false; save(); renderMusic(); });
+  $("#music").addEventListener("click", (e) => { if (e.target.closest('[data-act="music-edit"]')) { musicEditing = true; renderMusic(); } });
+  $("#music").addEventListener("keydown", (e) => {
+    const f = e.target.closest("[data-music]");
+    if (!f) return;
+    if (e.key === "Escape") { musicEditing = false; renderMusic(); return; }
+    if (e.key !== "Enter") return;
+    const v = f.value.trim();
+    if (v && !spotifyRef(v)) { toast("that doesn't look like a spotify link"); return; }
+    S.music.url = v; musicEditing = false; save(); renderMusic();
+    toast(v ? "playlist saved" : "back to deep focus");
+  });
   $("#soundBtn").addEventListener("click", () => {
     S.pomo.sound = !S.pomo.sound;
     save(); render();
