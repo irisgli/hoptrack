@@ -2345,7 +2345,8 @@
         <span class="t">you</span>
         <label class="pref">name <input class="field" data-pref="name" value="${esc(S.name)}" maxlength="24"></label>
         <label class="pref">a good day is <input class="numin" data-pref="good" type="number" min="10" max="100" value="${S.good}"> % done</label>
-        <div class="btns"><button class="pill" data-act="backups">backups</button><button class="pill danger" data-act="wipe">clear history</button></div>
+        <div class="btns"><button class="pill" data-act="sync-link">your sync link</button><button class="pill" data-act="backups">backups</button><button class="pill danger" data-act="wipe">clear history</button></div>
+        ${showLink ? `<div class="backups"><p class="help">open this link on another device to get your data there. keep it private, it's the key to your save.</p><input class="field" readonly value="${esc(cloud.link())}" aria-label="your sync link" data-select></div>` : ""}
         ${backupDays ? `<div class="backups">${backupDays.length
           ? `<p class="help">a copy of everything is saved each day and kept for 14 days. tap a day to go back to it.</p><div class="btns">${backupDays.map((d) => `<button class="chipbtn" data-act="restore" data-d="${d}">${esc(prettyDate(fromKey(d)))}</button>`).join("")}</div>`
           : `<p class="help">no backups yet. a copy is saved automatically each day.</p>`}</div>` : ""}
@@ -2714,6 +2715,11 @@
       case "journal-more": journalShown += 8; break;
       case "chat-clear": S.chat = []; break;
       case "backups": if (backupDays) { backupDays = null; break; } loadBackups(); return;
+      case "sync-link": {
+        showLink = !showLink;
+        if (showLink) { try { navigator.clipboard.writeText(cloud.link()).then(() => toast("copied your sync link"), () => {}); } catch (e) { /* shown below to copy by hand */ } }
+        break;
+      }
       case "restore": restoreBackup(b.dataset.d); return;
       case "edit-due": {
         const x = findItem(sid);
@@ -3137,7 +3143,7 @@
     document.querySelectorAll(".dragging,.drop-before,.drop-after").forEach((x) => x.classList.remove("dragging", "drop-before", "drop-after"));
   });
 
-  let backupDays = null;
+  let backupDays = null, showLink = false;
   async function loadBackups() {
     try {
       const r = await fetch("api/sync", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: cloud.key, op: "backups" }) });

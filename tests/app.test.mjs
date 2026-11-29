@@ -1085,3 +1085,13 @@ test("sync merge: a journal entry written here survives when another device save
   assert.deepEqual(a.errors, []);
   await a.close();
 });
+
+test("customize shows your sync link so you can open your save on another device", async () => {
+  const a = await open();
+  await a.page.click('[data-tab="edit"]');
+  await a.page.click('[data-act="sync-link"]');
+  const link = await a.page.inputValue('[aria-label="your sync link"]');
+  assert.match(link, /#k=test_key_test_key_test_key_test_key_0001$/);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
