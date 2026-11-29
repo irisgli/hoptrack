@@ -771,6 +771,13 @@
   function jobPost(op, id) {
     fetch("api/jobs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: cloud.key, op, id }) }).catch(() => {});
   }
+  /** "$30-45/hr" under a role, "pay not listed" when the posting doesn't say, nothing if not checked yet */
+  function payChip(p) {
+    if (p === null) return `<em class="jpay none">pay not listed</em>`;
+    if (!p) return "";
+    const lo = Math.round(p[0]), hi = Math.round(p[1]);
+    return `<em class="jpay">${"$" + lo}${hi > lo ? `-${hi}` : ""}/hr</em>`;
+  }
   function finderUI() {
     if ((!finder.data || Date.now() - finder.at > 15 * 60e3) && !finder.loading && !finder.err) loadFinder();
     const pills = [["coop", "co-op"], ["summer", "summer"], ["all", "all"]].map(([k, l]) => `<button class="upill ${finder.kind === k ? "on" : ""}" data-act="finder-kind" data-k="${k}">${l}</button>`).join("");
@@ -780,7 +787,7 @@
     else {
       const list = finder.data.jobs.slice(0, finder.more ? 40 : 6);
       body = list.length ? `<ul class="jobfind">${list.map((x) => `<li>
-          <a class="jlink" href="${esc(x.url)}" target="_blank" rel="noopener"><b>${esc(x.company)}</b><span>${esc(x.title)}</span></a>
+          <a class="jlink" href="${esc(x.url)}" target="_blank" rel="noopener"><b>${esc(x.company)}</b><span>${esc(x.title)}</span>${payChip(x.pay)}</a>
           <span class="jage ${Date.now() - x.posted < 864e5 ? "new" : ""}">${ago(x.posted)}</span>
           <button class="check mini" data-act="finder-applied" data-jid="${esc(x.id)}" title="applied" aria-label="mark ${esc(x.company)} applied">${I.check}</button>
           <button class="x" data-act="finder-hide" data-jid="${esc(x.id)}" title="not for me" aria-label="hide ${esc(x.company)}">${I.x}</button>

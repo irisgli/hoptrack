@@ -430,13 +430,15 @@ test("bunny chat is open by default on a new device", async () => {
 
 test("job finder shows how long ago each role was posted", async () => {
   const a = await open({ api: { jobs: { jobs: [
-    { id: "n1", company: "Fresh Co", title: "Software Engineer Intern", url: "https://example.test/1", posted: NOW.getTime() - 2 * 3600e3, location: "Remote" },
-    { id: "n2", company: "Older Co", title: "Data Science Intern", url: "https://example.test/2", posted: NOW.getTime() - 9 * 864e5, location: "Remote" },
+    { id: "n1", company: "Fresh Co", title: "Software Engineer Intern", url: "https://example.test/1", posted: NOW.getTime() - 2 * 3600e3, location: "Remote", pay: [30, 45.5] },
+    { id: "n2", company: "Older Co", title: "Data Science Intern", url: "https://example.test/2", posted: NOW.getTime() - 9 * 864e5, location: "Remote", pay: null },
   ], total: 2, fresh: 1, applied: 0, learned: true, summary: "" } } });
   await a.page.click('.row[data-row="jobs"] [data-act="open"]');
   await a.page.waitForSelector(".jobfind li");
   const ages = await a.page.$$eval(".jage", (els) => els.map((e) => [e.textContent, e.classList.contains("new")]));
   assert.deepEqual(ages, [["2h ago", true], ["9d ago", false]]);
+  const pays = await a.page.$$eval(".jobfind .jpay", (els) => els.map((e) => e.textContent));
+  assert.deepEqual(pays, ["$30-46/hr", "pay not listed"]);
   await a.close();
 });
 

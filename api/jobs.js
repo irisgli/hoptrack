@@ -4,6 +4,7 @@
 // preferences live in a private blob keyed by the hash of your sync key.
 import { createHash } from "node:crypto";
 import { get, put } from "@vercel/blob";
+import { payFor } from "./_pay.js";
 
 const KEY_RE = /^[A-Za-z0-9_-]{32,80}$/;
 const SOURCE = "https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/dev/.github/scripts/listings.json";
@@ -64,6 +65,43 @@ async function loadProfile(path) {
   return {};
 }
 const saveProfile = (path, p) => put(path, JSON.stringify(p), { access: "private", addRandomSuffix: false, allowOverwrite: true, contentType: "application/json" });
+
+/*
+ * pay: a role is dropped when its range starts under $20/hr (a bad range like $18) or its middle
+ * is under $25/hr. Wide big-company ranges like $20-86 stay. Roles that don't list pay stay in and say so.
+ */
+const MIN_PAY = 25, PAY_FLOOR = 20;
+const PAY_PATH = "jobs/pay-cache-2.json"; // bump when the pay reader learns a new format
+let payCache = null; // { [listing id]: { p: [lo, hi] | null, at } }
+const PAY_TTL = 7 * DAY, NO_PAY_TTL = 2 * DAY;
+async function payCheck(rows, want) {
+  if (!payCache) payCache = await loadProfile(PAY_PATH);
+  const fresh = (c) => c && Date.now() - c.at < (c.p ? PAY_TTL : NO_PAY_TTL);
+  const out = [];
+  let i = 0, dirty = false;
+  const stop = Date.now() + 7000;
+  const ok = (x) => { const c = payCache[x.id]; return !c || !c.p || (c.p[0] >= PAY_FLOOR && (c.p[0] + c.p[1]) / 2 >= MIN_PAY); };
+  // read postings a few at a time, in rank order, until there are enough that pay $25+ (or don't say)
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (i < rows.length && out.filter(Boolean).length < want && Date.now() < stop) {
+      const j = i++, x = rows[j];
+      if (!fresh(payCache[x.id])) {
+        try { payCache[x.id] = { p: await payFor(x.url), at: Date.now() }; } catch { payCache[x.id] = { p: null, at: Date.now() }; }
+        dirty = true;
+      }
+      out[j] = ok(x) ? x : null;
+    }
+  }));
+  if (dirty) {
+    const keep = Object.entries(payCache).filter(([, c]) => Date.now() - c.at < PAY_TTL).slice(-6000);
+    payCache = Object.fromEntries(keep);
+    await savePay();
+  }
+  const checked = out.filter(Boolean);
+  // anything not reached yet stays in, unchecked, so the list is never empty because of a slow site
+  return [...checked, ...rows.slice(i).filter(ok)].map((x) => ({ ...x, pay: payCache[x.id] ? payCache[x.id].p : undefined }));
+}
+const savePay = () => saveProfile(PAY_PATH, payCache).catch(() => {});
 
 function fill(p) {
   return {
@@ -172,7 +210,7 @@ export default async function handler(req, res) {
     const r = rank(await listings(), p);
     const ranked = [...r.first, ...r.later];
     const kind = body.kind === "coop" ? (x) => x.coop : body.kind === "summer" ? (x) => !x.coop : () => true;
-    const rows = ranked.filter(kind);
+    const rows = await payCheck(ranked.filter(kind), 40);
     const today = Date.now() - DAY;
     return send(res, 200, {
       jobs: rows.slice(0, 40).map(({ score, fresh, ...x }) => x),

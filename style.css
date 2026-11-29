@@ -894,6 +894,8 @@ html.mac:not([data-theme="glass"]) .blobs { display: none; }
 .mctl .field { flex: 1; }
 body.mini .music { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
 #musicBtn.on { background: var(--wash-2); }
+.jpay { display: block; font-style: normal; font-size: 13px; font-weight: 700; opacity: .8; }
+.jpay.none { font-weight: 400; opacity: .5; }
 .lcpace { margin: 0; font-size: 15px; opacity: .8; }
 .lcpace.hot { opacity: 1; font-weight: 700; color: var(--btn); }
 .lctopics { display: flex; flex-wrap: wrap; gap: 6px; }
