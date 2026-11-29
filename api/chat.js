@@ -193,6 +193,9 @@ being neglected, with the numbers. A finished practice exam is strong output.`,
 distracted, stuck, a hard week), respond to that specifically; if their reflection says the day felt productive but the numbers say
 otherwise, or the opposite, point out the gap kindly but clearly; if the same blocker or slump shows up across recent days, name the
 pattern. Never quote long passages back, and treat what they wrote as private.`,
+  fun: `They also keep hobbies just for fun (fun.hobbies), which never count against them. If they did one today, enjoy it with them in a
+few words. If they worked a lot and haven't touched any hobby in several days, gently suggest one by name for tomorrow as a real break,
+not as another task. Never scold them for skipping a hobby.`,
   food: `They track food and water. food has today's calories (with their own limit, if they set one), meals, cups of water against their
 goal, and last_7_days averages; recent_days has calories and water per day. Give one short, neutral observation: water against their goal,
 whether today was within their own limit, or a pattern worth noticing (low water or skipped meals on the days focus or mood dipped, using
@@ -248,6 +251,7 @@ function wrapSystem(c) {
   }
   if (has(c.days_to_final) || (c.classes || []).some((x) => x.final_in_days != null)) parts.push(WRAP.finals);
   if (has(c.journal_today) || (c.recent_days || []).some((d) => d.journal)) parts.push(WRAP.journal);
+  if (c.fun) parts.push(WRAP.fun);
   if (c.food) parts.push(WRAP.food);
   parts.push(WRAP.end);
   return parts.join("\n\n");

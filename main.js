@@ -39,10 +39,10 @@
   const track = (id, name, unit, target, days, match) => ({ id, name, unit, target, days: [...days], match, subs: [] });
   const defaults = () => ({
     v: 5, name: "", good: 70, mascot: null, theme: "paper", updatedAt: 0,
-    colors: { primary: null, secondary: null }, journal: {}, goals: [], chat: [], jobs: [], reviews: {}, wraps: {}, reminders: [], focusLog: {}, lc: { topic: "hashing", probs: [], seeded: true }, music: { url: "", open: false }, exams: {}, charts: { range: "7", metric: "pct", heat: "4m" }, food: { limit: 0, water: 8, days: {} }, book: { title: "", page: 0, total: 0 }, booksDone: [], nudge: { on: false, time: "17:00" },
+    colors: { primary: null, secondary: null }, journal: {}, goals: [], chat: [], jobs: [], reviews: {}, wraps: {}, reminders: [], focusLog: {}, lc: { topic: "hashing", probs: [], seeded: true }, music: { url: "", open: false }, exams: {}, charts: { range: "7", metric: "pct", heat: "4m" }, food: { limit: 0, water: 8, days: {} }, fun: { items: [], log: {} }, book: { title: "", page: 0, total: 0 }, booksDone: [], nudge: { on: false, time: "17:00" },
     profile: { motto: "", school: "", focusGoal: 4 },
     pomo: { on: true, focus: 25, short: 5, long: 15, every: 4, autoBreak: true, sound: true },
-    brk: null, pomoDone: { day: "", n: 0 }, pomoTotal: 0, show: { todos: true, coming: true, food: true }, since: todayKey(), mini: false,
+    brk: null, pomoDone: { day: "", n: 0 }, pomoTotal: 0, show: { todos: true, coming: true, food: true, fun: true }, since: todayKey(), mini: false,
     tracks: [], // new people start blank and add their own
     log: {}, plan: {}, feeds: [], inbox: [], imported: {}, lastSync: 0, running: null,
   });
@@ -70,6 +70,8 @@
     s.exams = s.exams || {};
     s.charts = { ...d.charts, ...(s.charts || {}) };
     s.food = { ...d.food, ...(s.food || {}) };
+    s.fun = { ...d.fun, ...(s.fun || {}) };
+    s.fun.items.forEach((h) => { if (h.weekly != null && h.goal == null) { h.goal = h.weekly; h.per = "week"; delete h.weekly; } });
     if (!s.food.since) { const first = Object.keys(s.food.days).filter((k) => s.food.days[k].water).sort()[0]; if (first) s.food.since = first; }
     if (!s.lc.seeded) {
       // the Crusoe final round bank, so prep has a finish line
@@ -104,6 +106,54 @@
   /* cloud save: every change is pushed to a private store keyed by a secret
      sync key, and pulled back on focus, so all devices stay the same. */
   const SYNC_KEY = "hoptrack.sync";
+  /*
+   * Two devices that both changed things since they last synced get merged, not overwritten.
+   * Settings and other single values come from whichever copy changed last ("newer"); lists and
+   * per-day logs are combined so nothing written on either device is lost. (Something deleted on one
+   * device while the other was offline can come back; that's the safe direction to be wrong in.)
+   */
+  function mergeStates(a, b) {
+    const [newer, older] = (a.updatedAt || 0) >= (b.updatedAt || 0) ? [a, b] : [b, a];
+    const out = JSON.parse(JSON.stringify(newer));
+    const o = JSON.parse(JSON.stringify(older));
+    const byId = (x, y, mergeOne) => {
+      const list = (x || []).slice();
+      (y || []).forEach((it) => {
+        const i = list.findIndex((z) => z && it && z.id === it.id);
+        if (i < 0) list.push(it); else if (mergeOne) list[i] = mergeOne(list[i], it);
+      });
+      return list;
+    };
+    const doneEither = (x, y) => ({ ...x, done: !!(x.done || y.done), doneOn: x.doneOn || y.doneOn || null });
+    const days = (x, y, fn) => { const r = { ...(y || {}) }; Object.entries(x || {}).forEach(([k, v]) => { r[k] = k in r ? fn(v, r[k]) : v; }); return r; };
+    const maxNums = (x, y) => { const r = { ...y }; Object.entries(x).forEach(([k, v]) => { r[k] = typeof v === "number" && typeof r[k] === "number" ? Math.max(v, r[k]) : k in r ? r[k] : v; }); return r; };
+    const text = (x, y) => { x = String(x || ""); y = String(y || ""); if (!x || y.includes(x)) return y; if (!y || x.includes(y)) return x; return `${x}\n\n${y}`; };
+
+    out.journal = days(out.journal, o.journal, (x, y) => ({ ...y, ...x, text: text(x.text, y.text), title: (x.title || "").length >= (y.title || "").length ? x.title : y.title,
+      mood: x.mood || y.mood || null, photos: [...new Set([...(x.photos || []), ...(y.photos || [])])] }));
+    out.log = days(out.log, o.log, maxNums);
+    out.focusLog = days(out.focusLog, o.focusLog, maxNums);
+    out.plan = days(out.plan, o.plan, (x, y) => ({ ...y, ...x, targets: { ...(y.targets || {}), ...(x.targets || {}) }, tasks: byId(x.tasks, y.tasks, doneEither) }));
+    out.tracks = byId(out.tracks, o.tracks, (x, y) => ({ ...x, subs: byId(x.subs, y.subs, doneEither) }));
+    out.goals = byId(out.goals, o.goals, (x, y) => ({ ...x, milestones: byId(x.milestones, y.milestones, (m, n) => ({ ...m, fraction: Math.max(m.fraction || 0, n.fraction || 0), done: !!(m.done || n.done) })) }));
+    out.reminders = byId(out.reminders, o.reminders, doneEither);
+    out.jobs = byId(out.jobs, o.jobs);
+    out.chat = byId(out.chat, o.chat);
+    if (out.lc && o.lc) out.lc.probs = byId(out.lc.probs, o.lc.probs, (x, y) => {
+      const seen = new Set(), log = [...(x.log || []), ...(y.log || [])].filter((e) => !seen.has(e.on + e.how) && seen.add(e.on + e.how));
+      return { ...x, log };
+    });
+    out.exams = days(out.exams, o.exams, (x, y) => byId(x, y, (e, f) => ({ ...e, doneOn: e.doneOn || f.doneOn, score: e.score || f.score })));
+    if (out.food && o.food) out.food.days = days(out.food.days, o.food.days, (x, y) => ({ ...y, ...x, items: byId(x.items, y.items), water: Math.max(x.water || 0, y.water || 0), lastDrink: Math.max(x.lastDrink || 0, y.lastDrink || 0) }));
+    if (out.fun && o.fun) { out.fun.items = byId(out.fun.items, o.fun.items); out.fun.log = days(out.fun.log, o.fun.log, maxNums); }
+    ["wraps", "reviews", "imported"].forEach((f) => { out[f] = { ...(o[f] || {}), ...(out[f] || {}) }; });
+    out.jobsSeen = [...new Set([...(o.jobsSeen || []), ...(out.jobsSeen || [])])].slice(-800);
+    out.booksDone = byId((out.booksDone || []).map((x, i) => ({ id: x.id || `${x.title}|${x.on}`, ...x })), (o.booksDone || []).map((x) => ({ id: x.id || `${x.title}|${x.on}`, ...x })));
+    out.updatedAt = Math.max(a.updatedAt || 0, b.updatedAt || 0) + 1;
+    return out;
+  }
+  window.hopMerge = mergeStates;
+
   const cloud = (() => {
     let meta = {};
     try { meta = JSON.parse(localStorage.getItem(SYNC_KEY) || "{}"); } catch (e) { meta = {}; }
@@ -133,8 +183,8 @@
         const r = await call({ op: "push", state: S, etag: meta.etag || null });
         if (r.ok) { meta.etag = r.j.etag; meta.pushedAt = sent; keep(); setStatus("saved"); }
         else if (r.code === 409 && r.j.state) {
-          if ((r.j.state.updatedAt || 0) > (S.updatedAt || 0)) { adopt(r.j.state, r.j.etag); setStatus("saved"); }
-          else { meta.etag = r.j.etag; keep(); }
+          // another device saved since we last synced, and we have changes too: merge both, then save the merge
+          adopt(mergeStates(S, r.j.state), r.j.etag); meta.pushedAt = 0; keep(); again = true;
         } else setStatus("offline");
       } catch (e) { setStatus("offline"); }
       busy = false;
@@ -149,9 +199,15 @@
         if (!r.ok) { setStatus("offline"); return; }
         // nothing saved yet: only create a save once something was actually changed here
         if (!r.j.state) { if (S.updatedAt) api.push(); else setStatus("saved"); return; }
-        if (force || (r.j.etag !== meta.etag && (r.j.state.updatedAt || 0) > (S.updatedAt || 0))) adopt(r.j.state, r.j.etag);
-        else if (r.j.etag !== meta.etag && (S.updatedAt || 0) > (r.j.state.updatedAt || 0)) { meta.etag = r.j.etag; keep(); api.push(); return; }
-        else if (r.j.etag === meta.etag && (S.updatedAt || 0) > (meta.pushedAt || 0)) { api.push(); return; }
+        const changedHere = (S.updatedAt || 0) > (meta.pushedAt || 0);
+        if (force) adopt(r.j.state, r.j.etag);
+        else if (r.j.etag !== meta.etag && changedHere) {
+          // both this device and another one changed things: keep both
+          adopt(mergeStates(S, r.j.state), r.j.etag); meta.pushedAt = 0; keep(); api.push(); return;
+        }
+        else if (r.j.etag !== meta.etag && (r.j.state.updatedAt || 0) > (S.updatedAt || 0)) adopt(r.j.state, r.j.etag);
+        else if (r.j.etag !== meta.etag) { meta.etag = r.j.etag; keep(); api.push(); return; }
+        else if (changedHere) { api.push(); return; }
         setStatus("saved");
       } catch (e) { busy = false; setStatus("offline"); }
     };
@@ -537,6 +593,71 @@
   const peekFood = (k) => S.food.days[k] || { items: [], water: 0, lastDrink: 0 };
   const calsOn = (k) => peekFood(k).items.reduce((n, x) => n + (Number(x.cal) || 0), 0);
   const CUP = '<svg viewBox="0 0 24 24"><path d="M6 4h12l-1.6 15.2a2 2 0 0 1-2 1.8H9.6a2 2 0 0 1-2-1.8z"/><path class="w" d="M7.4 10h9.2l-1.1 9.1a1 1 0 0 1-1 .9H9.5a1 1 0 0 1-1-.9z"/></svg>';
+  /*
+   * for fun: hobbies. Never part of your % and no streaks to break.
+   * A hobby: { id, name, color, kind: "times" | "min" | "unit", unit (your own word, like "pages"), step (how much a tap adds),
+   * goal (0 = none), per: "week" | "day", note }. S.fun.log[day][id] is 1 for "times", else an amount.
+   */
+  const funAmt = (k, id) => Number((S.fun.log[k] || {})[id]) || 0;
+  const funDid = (k, id) => funAmt(k, id) > 0;
+  const weekKeys = (k = todayKey()) => { const d = fromKey(k); const start = addDays(d, -d.getDay()); return Array.from({ length: 7 }, (_, i) => dkey(addDays(start, i))); };
+  const funKind = (h) => h.kind || "times";
+  const funStep = (h) => Number(h.step) || (funKind(h) === "min" ? 15 : 1);
+  const funGoal = (h) => Number(h.goal ?? h.weekly) || 0;
+  const funPer = (h) => h.per || "week";
+  /** "45m", "12 pages", "3 times" */
+  function funFmt(h, v) {
+    const k = funKind(h);
+    if (k === "min") return fmtMin(v);
+    if (k === "unit") return `${+v.toFixed(1)} ${h.unit || "things"}`;
+    return `${v} time${v === 1 ? "" : "s"}`;
+  }
+  /** The amount that counts toward the goal: today for a daily goal, this week so far for a weekly one. */
+  const funSoFar = (h, k = todayKey()) => (funPer(h) === "day" ? [k] : weekKeys(k).filter((x) => x <= k)).reduce((n, x) => n + (funKind(h) === "times" ? (funDid(x, h.id) ? 1 : 0) : funAmt(x, h.id)), 0);
+  function funLast(id, k = todayKey()) { for (let i = 0; i < 120; i++) { if (funDid(shiftKey(k, -i), id)) return i; } return null; }
+  const funSet = (k, id, v) => { const d = (S.fun.log[k] = S.fun.log[k] || {}); if (v > 0) d[id] = Math.round(v * 10) / 10; else delete d[id]; };
+  let funOpen = null, funAdding = false, miscAdding = false;
+  function funUI(k) {
+    const items = S.fun.items;
+    const chip = (h) => {
+      const kind = funKind(h), on = funDid(k, h.id), goal = funGoal(h), so = funSoFar(h, k), last = funLast(h.id, k);
+      let sub = "";
+      if (goal && kind === "times" && funPer(h) === "week") sub = `<span class="fdots">${Array.from({ length: Math.min(7, goal) }, (_, i) => `<i class="${i < so ? "on" : ""}"></i>`).join("")}</span>`;
+      else if (goal) sub = `<small>${kind === "min" ? `${fmtMin(so)}/${fmtMin(goal)}` : kind === "unit" ? `${+so.toFixed(1)}/${goal} ${esc(h.unit || "")}` : `${so}/${goal}`}${funPer(h) === "day" ? " today" : ""}</small>`;
+      else if (kind !== "times" && funAmt(k, h.id)) sub = `<small>${esc(funFmt(h, funAmt(k, h.id)))}</small>`;
+      else if (!on && last !== null) sub = `<small>${last === 1 ? "yesterday" : `${last}d ago`}</small>`;
+      const tip = kind === "times" ? (on ? "did it today (tap to undo)" : "tap when you do it") : `tap to add ${funFmt(h, funStep(h))}`;
+      return `<span class="funchip ${on ? "on" : ""} ${funOpen === h.id ? "open" : ""}" style="--c:${h.color || COLORS[0]}">
+          <button class="fmain" data-act="fun-tap" data-id="${h.id}" aria-pressed="${on}" title="${esc(tip)}"><i class="fdot"></i><b>${esc(h.name)}</b>${sub}</button>
+          <button class="fpen" data-act="fun-open" data-id="${h.id}" aria-label="edit ${esc(h.name)}" aria-expanded="${funOpen === h.id}">${I.pen}</button>
+          ${h.note ? `<em class="fnote2">${esc(h.note)}</em>` : ""}
+        </span>`;
+    };
+    const h = items.find((x) => x.id === funOpen);
+    const panel = h ? (() => {
+      const kind = funKind(h), amt = kind !== "times", unitWord = kind === "min" ? "minutes" : kind === "unit" ? (h.unit || "things") : "times";
+      const days = weekKeys(k).map((d, i) => `<button class="fday ${funDid(d, h.id) ? "on" : ""}" data-act="fun-day" data-id="${h.id}" data-day="${d}" ${d > todayKey() ? "disabled" : ""} aria-label="${prettyDate(fromKey(d))}">${DAY_LETTERS[i]}${amt && funAmt(d, h.id) ? `<small>${+funAmt(d, h.id).toFixed(1)}</small>` : ""}</button>`).join("");
+      return `<div class="panel funpanel" style="--c:${h.color || COLORS[0]}">
+        <button class="x fclose" data-act="fun-open" data-id="${h.id}" aria-label="close ${esc(h.name)} settings">${I.x}</button>
+        <div class="frow"><span class="flab">name</span><input class="field" data-fun="name" data-id="${h.id}" value="${esc(h.name)}" maxlength="30"></div>
+        <div class="frow"><span class="flab">color</span><span class="fcolors">${COLORS.map((c) => `<button class="swatch ${(h.color || COLORS[0]) === c ? "on" : ""}" data-act="fun-color" data-id="${h.id}" data-c="${c}" style="background:${c}" aria-label="color ${c}"></button>`).join("")}</span></div>
+        <div class="frow"><span class="flab">track</span><span class="upills">${[["times", "times"], ["min", "minutes"], ["unit", "my own"]].map(([v, l]) => `<button class="upill ${kind === v ? "on" : ""}" data-act="fun-kind" data-id="${h.id}" data-k="${v}">${l}</button>`).join("")}</span></div>
+        ${kind === "unit" ? `<div class="frow"><span class="flab">unit</span><input class="field" data-fun="unit" data-id="${h.id}" value="${esc(h.unit || "")}" placeholder="pages, songs, rows, sketches..." maxlength="20"></div>` : ""}
+        ${amt ? `<div class="frow"><span class="flab">each tap</span><span>adds <input class="numin" type="number" min="0.5" step="${kind === "min" ? 5 : 1}" data-fun="step" data-id="${h.id}" value="${funStep(h)}"> ${esc(unitWord)}</span></div>` : ""}
+        <div class="frow"><span class="flab">goal</span><span><input class="numin" type="number" min="0" step="${kind === "min" ? 15 : 1}" data-fun="goal" data-id="${h.id}" value="${funGoal(h) || ""}" placeholder="none"> ${esc(unitWord)}</span><span class="upills">${[["day", "a day"], ["week", "a week"]].map(([v, l]) => `<button class="upill ${funPer(h) === v ? "on" : ""}" data-act="fun-per" data-id="${h.id}" data-p="${v}">${l}</button>`).join("")}</span></div>
+        <div class="frow"><span class="flab">working on</span><input class="field" data-fun="note" data-id="${h.id}" value="${esc(h.note || "")}" placeholder="a song, a pattern, a book..." maxlength="60"></div>
+        ${amt ? `<div class="frow"><span class="flab">today</span><span class="famt"><button class="rb" data-act="fun-amt" data-id="${h.id}" data-m="${-funStep(h)}" aria-label="less">${I.minus}</button><input class="numin" type="number" min="0" data-fun="today" data-id="${h.id}" value="${funAmt(k, h.id) || ""}" placeholder="0"> ${esc(unitWord)}<button class="rb solid" data-act="fun-amt" data-id="${h.id}" data-m="${funStep(h)}" aria-label="more">${I.plus}</button></span></div>` : ""}
+        <div class="frow"><span class="flab">this week</span></div>
+        <div class="fdays">${days}</div>
+        <div class="kv"><button class="link" data-act="fun-up" data-id="${h.id}">move left</button><button class="link danger" data-act="fun-del" data-id="${h.id}">remove ${esc(h.name)}</button></div>
+        <div class="btns end"><button class="pill solid" data-act="fun-open" data-id="${h.id}">done</button></div>
+      </div>`;
+    })() : "";
+    return `<div class="sec"><div class="sec-h fun-h"><span>for fun <small>not part of your %</small></span></div>
+      <div class="box funbox"><div class="funrow">${items.map(chip).join("")}${funAdding ? `<input class="addin funadd" data-add="fun" placeholder="add a hobby" maxlength="30">` : items.length ? `<button class="funchip plus" data-act="fun-add" aria-label="add a hobby">+</button>` : `<button class="addbtn" data-act="fun-add">+ add a hobby</button>`}</div>
+      ${panel}</div></div>`;
+  }
+
   let foodOpen = false;
   /** Averages over the days you logged anything: calories, days at or under your limit, cups of water. */
   function foodStats(keys) {
@@ -701,6 +822,51 @@
     </div>`;
   }
   let jobsAll = false;
+
+  /* job updates from your inbox (a scheduled Gmail check sends them to the server) */
+  const STAGE_RANK = { applied: 0, oa: 1, interview: 2, offer: 3, no: 4 };
+  const coKey = (s) => String(s || "").toLowerCase().replace(/&/g, " and ").replace(/\b(inc|llc|ltd|corp|corporation|co|company|technologies|technology|labs?)\b/g, " ").replace(/[^a-z0-9]+/g, "");
+  /**
+   * New applications join the list and count toward that day's job apps; OA, interview, offer and
+   * rejection emails move a company along (never backwards, except a rejection). Each update applies once.
+   */
+  function applyJobUpdates(list) {
+    const seen = new Set(S.jobsSeen || []);
+    const jt = S.tracks.find(isJobs);
+    if (!S.jobsAuto) S.jobsAuto = todayKey(); // counts only from the day this started, so older days don't change
+    const done = [];
+    (list || []).slice().sort((a, b) => (a.at || 0) - (b.at || 0)).forEach((u) => {
+      if (!u || !u.id || seen.has(u.id) || !(u.stage in STAGE_RANK)) return;
+      seen.add(u.id);
+      let j = S.jobs.find((x) => coKey(x.company) === coKey(u.company));
+      if (!j) { j = { id: uid(), company: u.company, stage: u.stage, added: Date.now(), updated: Date.now() }; S.jobs.unshift(j); }
+      else if (u.stage === "no" || STAGE_RANK[u.stage] > STAGE_RANK[j.stage]) { j.stage = u.stage; j.updated = Date.now(); }
+      if (u.stage === "applied" && jt && jt.unit === "count" && u.on >= S.jobsAuto) setVal(u.on, jt.id, stored(u.on, jt.id) + 1);
+      done.push(u.stage === "applied" ? `applied to ${u.company}` : u.stage === "no" ? `${u.company} said no` : `${u.company}: ${u.stage}`);
+    });
+    S.jobsSeen = [...seen].slice(-800);
+    if (done.length) {
+      save(); render();
+      toast(done.length === 1 ? `from your inbox: ${done[0]}` : `${done.length} job updates from your inbox`);
+      if (done.some((x) => / offer$/.test(x))) setTimeout(() => toast("an offer!! so proud of you"), 2500);
+    }
+    return done.length;
+  }
+  async function jobsInbox() {
+    if (!cloud.key || !S.tracks.some(isJobs)) return;
+    try {
+      const r = await fetch("api/jobs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: cloud.key, op: "updates" }) });
+      if (r.ok) applyJobUpdates((await r.json()).updates);
+    } catch (e) { /* try again next time */ }
+  }
+  window.hopJobUpdates = applyJobUpdates;
+  // an empty add box closes again when you click away (whatever you clicked redraws without it; if nothing does, redraw shortly)
+  document.addEventListener("focusout", (e) => {
+    const el = e.target;
+    if (!el.dataset || !(el.dataset.add === "task" || el.dataset.add === "fun") || el.value.trim()) return;
+    if (el.dataset.add === "task") miscAdding = false; else funAdding = false;
+    setTimeout(() => { if (el.isConnected && document.activeElement !== el) render(); }, 150);
+  });
 
   /* leetcode: each problem keeps a log of every try (solo, with hints, or after seeing the answer) */
   const isLeet = (t) => /leet|neet|\blc\b|dsa|algo/i.test(t.name);
@@ -1339,6 +1505,15 @@
         classes: S.tracks.filter(isCourse).map((t) => { const fin = finalFor(t), ex = S.exams[t.id] || []; return { name: t.name, minutes_last_7_days: Math.round(weekMin(t, k)), final_in_days: fin ? daysUntil(fin.on) : null, practice_exams: `${ex.filter((x) => x.doneOn).length}/${ex.length} done`, scores: ex.filter((x) => x.score).map((x) => `${x.name}: ${x.score}`) }; }),
         days_to_final: fin ? { exam: fin.text, days: daysUntil(fin.on) } : null,
         journal_today: journalFor(k, 3000),
+        fun: S.show.fun && S.fun.items.length ? {
+          today: S.fun.items.filter((h) => funDid(k, h.id)).map((h) => h.name),
+          hobbies: S.fun.items.map((h) => {
+            const last7 = Array.from({ length: 7 }, (_, i) => shiftKey(k, -i));
+            return { name: h.name, ...(h.note ? { working_on: h.note } : {}), days_last_7: last7.filter((d) => funDid(d, h.id)).length,
+              ...(funKind(h) !== "times" ? { amount_last_7: funFmt(h, last7.reduce((t, d) => t + funAmt(d, h.id), 0)), today: funFmt(h, funAmt(k, h.id)) } : {}),
+              ...(funGoal(h) ? { goal: `${funFmt(h, funGoal(h))} a ${funPer(h)}` } : {}), days_since: funLast(h.id, k) };
+          }),
+        } : null,
         food: foodUsed() ? {
           calories: calsOn(k), limit: Number(S.food.limit) || null, water_cups: peekFood(k).water, water_goal: Number(S.food.water) || 8,
           meals: peekFood(k).items.map((x) => `${x.name}${x.cal ? ` (${x.cal})` : ""}`),
@@ -1847,7 +2022,7 @@
     const tasks = peekPlan(k).tasks;
     const taskSec = `<div class="sec"><div class="sec-h">misc <small>one-off stuff, not part of a track</small></div><div class="box">
         ${tasks.length ? `<ul class="subs">${tasks.map((x) => itemRow(x, "task", "", `task:${k}`)).join("")}</ul>` : ""}
-        <input class="addin" data-add="task" placeholder="add something" maxlength="120">
+        ${tasks.length || miscAdding ? `<input class="addin" data-add="task" placeholder="add something" maxlength="120">` : `<button class="addbtn" data-act="misc-add">+ add something</button>`}
       </div></div>`;
 
     const off = S.tracks.filter((t) => targetFor(t, k) <= 0);
@@ -1859,7 +2034,7 @@
       + (ts.length ? `<div class="list">${rows}</div>` : (S.tracks.length ? `<div class="empty">nothing planned. bring a track back below</div>` : `<div class="empty">add your first daily below: a class, leetcode, the gym, anything you want to show up for</div>`));
     const wrap = isToday ? wrapUI() : "";
     const wrapBtn = isToday && !wrap && new Date().getHours() >= 17 ? `<button class="link wrapbtn" data-act="wrap-open">how did today go?</button>` : "";
-    return nav + wrap + list + (S.show.todos ? taskSec : "") + (S.show.food && isToday ? foodUI(k) : "") + offLine + wrapBtn;
+    return nav + wrap + list + (S.show.todos ? taskSec : "") + (S.show.fun ? funUI(k) : "") + (S.show.food && isToday ? foodUI(k) : "") + offLine + wrapBtn;
   }
 
   /* stats */
@@ -2047,7 +2222,7 @@
       <div class="chartbar"><small>${S.charts.metric === "hours" ? "" : S.charts.metric === "cal" ? (S.food.limit ? `dashed line = your ${Number(S.food.limit).toLocaleString()} limit` : "") : S.charts.metric === "water" ? `dashed line = ${S.food.water} cups` : `dashed line = ${S.good}%`}</small><span class="seg">${[["pct", "% done"], ["hours", "hours"], ...(foodUsed() ? [["cal", "calories"], ["water", "water"]] : [])].map(([v, l]) => `<button data-act="chart" data-k="metric" data-v="${v}" class="${S.charts.metric === v ? "on" : ""}">${l}</button>`).join("")}</span></div>
       <div class="chart">${barChart(S.charts.range, S.charts.metric)}</div>
       <div class="h"><span>last 7 days by track</span><small>${steps} subtasks · ${todos} to-dos done</small></div>
-      <div class="wk">${per}${(() => {
+      <div class="wk">${per}${S.show.fun && S.fun.items.length ? S.fun.items.map((h) => { const kind = funKind(h); const n = week.reduce((t, k) => t + (kind === "times" ? (funDid(k, h.id) ? 1 : 0) : funAmt(k, h.id)), 0); const g = funGoal(h) * (funPer(h) === "day" ? 7 : 1); return `<span>${esc(h.name)} <small>for fun</small></span><span class="n">${esc(funFmt(h, n))}${g ? ` / ${kind === "min" ? fmtMin(g) : g}` : ""}</span><div class="tbar"><i style="width:${g ? Math.min(100, (n / g) * 100) : Math.min(100, (week.filter((k) => funDid(k, h.id)).length / 7) * 100)}%;background:${h.color || "var(--btn)"}"></i></div>`; }).join("") : ""}${(() => {
         if (!foodUsed()) return "";
         const f = foodStats(week);
         let out = "";
@@ -2128,7 +2303,7 @@
 
       <div class="panelbox">
         <span class="t">today page</span>
-        <div class="btns">${tog("todos", S.show.todos, "show misc")}${tog("food", S.show.food, "show food & water")}</div>
+        <div class="btns">${tog("todos", S.show.todos, "show misc")}${tog("food", S.show.food, "show food & water")}${tog("fun", S.show.fun, "show for fun")}</div>
       </div>
     </div>`;
   }
@@ -2226,7 +2401,11 @@
     }
     renderHeader();
     document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+    // keep your place in an add box across a redraw
+    const fa = document.activeElement, keep = fa && fa.dataset && fa.dataset.add ? `[data-add="${fa.dataset.add}"]${fa.dataset.id ? `[data-id="${fa.dataset.id}"]` : ""}` : null;
+    const keepVal = keep ? fa.value : "";
     $("#view").innerHTML = tab === "today" ? renderToday() : tab === "stats" ? renderStats() : tab === "me" ? renderMe() : tab === "journal" ? renderJournal() : tab === "goals" ? renderGoals() : renderEdit();
+    if (keep) { const f = document.querySelector(keep); if (f) { f.value = keepVal; f.focus(); } }
     document.querySelectorAll(".ib[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
     const av = $(".avatar");
     if (av) {
@@ -2375,6 +2554,43 @@
         break;
       }
       case "food-open": foodOpen = !foodOpen; break;
+      case "fun-tap": {
+        funAdding = false;
+        const h = S.fun.items.find((x) => x.id === id);
+        if (!h) break;
+        if (funKind(h) !== "times") { funSet(viewDay, id, funAmt(viewDay, id) + funStep(h)); toast(`+${funFmt(h, funStep(h))} ${h.name}`); }
+        else if (funDid(viewDay, id)) funSet(viewDay, id, 0);
+        else { funSet(viewDay, id, 1); toast(`${h.name}, nice`); }
+        break;
+      }
+      case "fun-open": funOpen = funOpen === id ? null : id; funAdding = false; break;
+      case "misc-add": miscAdding = true; render(); { const f = document.querySelector('[data-add="task"]'); if (f) f.focus(); } return;
+      case "fun-add": funAdding = true; funOpen = null; render(); { const f = document.querySelector('[data-add="fun"]'); if (f) f.focus(); } return;
+      case "fun-color": { const h = S.fun.items.find((x) => x.id === id); if (h) h.color = b.dataset.c; break; }
+      case "fun-kind": {
+        const h = S.fun.items.find((x) => x.id === id), to = b.dataset.k;
+        if (h && funKind(h) !== to) {
+          const from = funKind(h);
+          h.kind = to; h.step = to === "min" ? 15 : 1; h.goal = 0;
+          // past days keep counting: "did it" becomes one step, any amount becomes "did it"
+          Object.values(S.fun.log).forEach((d) => { if (d[id]) d[id] = to === "times" ? 1 : from === "times" ? h.step : d[id]; });
+          if (to === "unit" && !h.unit) setTimeout(() => { const f = document.querySelector(`[data-fun="unit"][data-id="${id}"]`); if (f) f.focus(); }, 0);
+        }
+        break;
+      }
+      case "fun-per": { const h = S.fun.items.find((x) => x.id === id); if (h) h.per = b.dataset.p; break; }
+      case "fun-day": {
+        const h = S.fun.items.find((x) => x.id === id), d = b.dataset.day;
+        if (h) funSet(d, id, funDid(d, id) ? 0 : funKind(h) === "times" ? 1 : funStep(h));
+        break;
+      }
+      case "fun-amt": { const h = S.fun.items.find((x) => x.id === id); if (h) funSet(viewDay, id, Math.max(0, funAmt(viewDay, id) + Number(b.dataset.m))); break; }
+      case "fun-up": { const i = S.fun.items.findIndex((x) => x.id === id); if (i > 0) S.fun.items.splice(i - 1, 0, S.fun.items.splice(i, 1)[0]); break; }
+      case "fun-del": {
+        const h = S.fun.items.find((x) => x.id === id);
+        if (h && confirm(`remove ${h.name}? its history goes too`)) { S.fun.items = S.fun.items.filter((x) => x.id !== id); Object.values(S.fun.log).forEach((d) => delete d[id]); funOpen = null; }
+        break;
+      }
       case "food-del": { const d = foodDay(todayKey()); d.items = d.items.filter((x) => x.id !== b.dataset.fid); break; }
       case "toggle": {
         const key = b.dataset.k;
@@ -2693,6 +2909,9 @@
       text.split(/[,\n]+/).map((x) => x.trim()).filter(Boolean).reverse().forEach((company) => {
         if (!S.jobs.some((j) => j.company.toLowerCase() === company.toLowerCase())) S.jobs.unshift({ id: uid(), company, stage: "applied", added: Date.now(), updated: Date.now() });
       });
+    } else if (el.dataset.add === "fun") {
+      if (!S.fun.items.some((x) => x.name.toLowerCase() === text.toLowerCase())) S.fun.items.push({ id: uid(), name: text.slice(0, 30), kind: "times", goal: 0, per: "week", color: COLORS[S.fun.items.length % COLORS.length], note: "" });
+      funAdding = true; // stay open to add another; tapping anything else closes it
     } else if (el.dataset.add === "food") {
       el.value = "";
       addFood(text);
@@ -2723,7 +2942,7 @@
 
   document.addEventListener("change", (e) => {
     const el = e.target;
-    if (el.dataset && (el.dataset.foodset || el.dataset.food)) { render(); return; }
+    if (el.dataset && (el.dataset.foodset || el.dataset.food || el.dataset.fun)) { render(); return; }
     if (el.dataset && el.dataset.book) {
       const f = el.dataset.book;
       if (f === "title") S.book.title = el.value.trim();
@@ -2805,6 +3024,19 @@
       else if (f === "focusGoal") S.profile.focusGoal = Math.max(0, Math.min(16, Number(el.value) || 0));
       else S.profile[f] = el.value;
       save(); renderHeader(); return;
+    }
+    if (el.dataset.fun) {
+      const h = S.fun.items.find((x) => x.id === el.dataset.id);
+      if (!h) return;
+      const f = el.dataset.fun;
+      const n = Math.max(0, Number(el.value) || 0);
+      if (f === "goal") { h.goal = Math.min(100000, n); delete h.weekly; }
+      else if (f === "step") h.step = n || (funKind(h) === "min" ? 15 : 1);
+      else if (f === "today") funSet(viewDay, h.id, n);
+      else if (f === "unit") h.unit = el.value.trim().slice(0, 20);
+      else if (f === "name") { if (el.value.trim()) h.name = el.value.trim().slice(0, 30); }
+      else if (f === "note") h.note = el.value.trim().slice(0, 60);
+      save(); return; // redrawn on change, so typing isn't interrupted
     }
     if (el.dataset.foodset) {
       const f = el.dataset.foodset;
@@ -3035,6 +3267,9 @@
   const schoolDue = (gap) => (S.schoolOn || S.gsMac || !!mac) && Date.now() - school.at > gap;
   setTimeout(() => { if (schoolDue(0)) schoolSync(true); }, 4000);
   setInterval(() => { if (schoolDue(4.5 * 60e3)) schoolSync(true); }, 60e3);
+  // job updates from your inbox: soon after opening, then every 15 minutes
+  setTimeout(jobsInbox, 6000);
+  setInterval(jobsInbox, 15 * 60e3);
   addEventListener("focus", () => { if (schoolDue(2 * 60e3)) schoolSync(true); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && schoolDue(2 * 60e3)) schoolSync(true); });
 

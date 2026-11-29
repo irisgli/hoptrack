@@ -92,7 +92,7 @@ async function open({ state = seedState(), at = NOW, api = {}, mac = false, dial
     const body = route.request().postDataJSON?.() || {};
     calls.push({ url, body });
     const json = (o, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(o) });
-    if (url.includes("/api/sync")) return json(body.op === "pull" ? { state: null } : { ok: true });
+    if (url.includes("/api/sync")) { if (api.sync) { const r = api.sync(body); if (r) return json(r.body || r, r.status || 200); } return json(body.op === "pull" ? { state: null } : { ok: true }); }
     if (url.includes("/api/school")) {
       const s = api.school || {};
       if (s.handle) { const r = s.handle(body); if (r) return json(r); }
@@ -943,6 +943,145 @@ test("food & water count in progress: water is part of the day, charts and bunny
   assert.deepEqual(sent.context.food.meals, ["mezzo chef salad (800)"]);
   assert.equal(sent.context.food.last_7_days.avg_water_cups, 8); // only days since water tracking started count
   assert.equal(sent.context.recent_days[0].water_cups, 8);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("job updates from the inbox: new applications count, stages move forward, each applies once", async () => {
+  const updates = [
+    { id: "acme||applied", company: "Acme", title: "SWE Intern", stage: "applied", on: "2026-11-28", at: 1 },
+    { id: "globex||oa", company: "Globex Inc", title: "", stage: "oa", on: "2026-11-27", at: 2 },
+    { id: "initech||applied", company: "Initech", title: "", stage: "applied", on: "2026-11-20", at: 3 },
+  ];
+  const st = seedState({ jobs: [{ id: "g", company: "Globex", stage: "applied", added: 1, updated: 1 }, { id: "h", company: "Hooli", stage: "interview", added: 1, updated: 1 }] });
+  const a = await open({ state: st, api: { jobs: { updates } } });
+  await a.page.waitForTimeout(6800);
+  let s = await a.state();
+  const stage = (c) => (s.jobs.find((j) => j.company === c) || {}).stage;
+  assert.deepEqual([stage("Acme"), stage("Globex"), stage("Initech"), stage("Hooli")], ["applied", "oa", "applied", "interview"]);
+  assert.equal(s.log["2026-11-28"].jobs, 1, "today's application counts");
+  assert.ok(!(s.log["2026-11-20"] && s.log["2026-11-20"].jobs), "older days don't change");
+  // a later email moves Hooli to no, an old applied email doesn't move anyone backwards, and repeats do nothing
+  await a.page.evaluate((u) => window.hopJobUpdates(u), [...updates, { id: "hooli||no", company: "Hooli", stage: "no", on: "2026-11-28", at: 4 }, { id: "globex|x|applied", company: "Globex", stage: "applied", on: "2026-11-28", at: 5 }]);
+  s = await a.state();
+  assert.deepEqual([stage("Hooli"), stage("Globex")], ["no", "oa"]);
+  assert.equal(s.log["2026-11-28"].jobs, 2);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("for fun: add, tap, rename a typo, color, minutes with a goal, fix a past day, never part of the %, bunny sees it", async () => {
+  const st = seedState({ tracks: [track("cs188", "cs 188", "min", 60)], log: { "2026-11-28": { cs188: 60 } } });
+  let sent;
+  const a = await open({ state: st, at: new Date("2026-11-28T19:00:00-08:00"), dialogs: "accept", api: { chat: (b) => { sent = b; return { note: "ok" }; } } });
+  // empty sections show a small add button, not an open box
+  assert.equal(await a.page.locator('[data-add="fun"]').count(), 0);
+  assert.equal(await a.page.locator('[data-add="task"]').count(), 0);
+  assert.match(await a.text('[data-act="fun-add"]'), /\+ add a hobby/);
+  await a.page.click('[data-act="misc-add"]');
+  assert.equal(await a.page.locator('[data-add="task"]').count(), 1);
+  await a.page.click('[data-act="fun-add"]');
+  await a.page.waitForTimeout(250);
+  assert.equal(await a.page.locator('[data-add="task"]').count(), 0, "clicking away closes the empty misc box");
+  assert.equal(await a.page.getAttribute('[data-add="fun"]', "placeholder"), "add a hobby");
+  await a.page.fill('[data-add="fun"]', "guiatr");
+  await a.page.press('[data-add="fun"]', "Enter");
+  await a.page.fill('[data-add="fun"]', "reading");
+  await a.page.press('[data-add="fun"]', "Enter");
+  let s = await a.state();
+  const [g, r] = s.fun.items;
+  const typeInto = async (sel, text) => { const f = a.page.locator(sel); await f.click(); await f.press("Meta+a"); await a.page.keyboard.type(text, { delay: 10 }); await a.page.keyboard.press("Tab"); };
+  await a.page.click(`[data-act="fun-tap"][data-id="${r.id}"]`);
+  assert.equal(await a.text("#big"), "100%");
+  // guitar: fix the name, pick a color, count minutes, 90 a week, a note, +30 today, and forgot tuesday
+  await a.page.click(`[data-act="fun-open"][data-id="${g.id}"]`);
+  await typeInto(`[data-fun="name"][data-id="${g.id}"]`, "guitar");
+  await a.page.click(`[data-act="fun-color"][data-id="${g.id}"][data-c="#8fd8b4"]`);
+  await a.page.click(`[data-act="fun-kind"][data-id="${g.id}"][data-k="min"]`);
+  await typeInto(`[data-fun="goal"][data-id="${g.id}"]`, "90");
+  await typeInto(`[data-fun="note"][data-id="${g.id}"]`, "learning wonderwall");
+  await a.page.click(`[data-act="fun-amt"][data-id="${g.id}"][data-m="15"]`);
+  await a.page.click(`[data-act="fun-tap"][data-id="${g.id}"]`);
+  await a.page.click(`[data-act="fun-day"][data-id="${g.id}"][data-day="2026-11-24"]`);
+  // done closes the settings
+  await a.page.click('.funpanel .btns [data-act="fun-open"]');
+  assert.equal(await a.page.locator(".funpanel").count(), 0);
+  s = await a.state();
+  const gg = s.fun.items.find((x) => x.id === g.id);
+  assert.deepEqual([gg.name, gg.color, gg.kind, gg.goal, gg.per, gg.note], ["guitar", "#8fd8b4", "min", 90, "week", "learning wonderwall"]);
+  assert.equal(s.fun.log["2026-11-28"][g.id], 30);
+  assert.equal(s.fun.log["2026-11-24"][g.id], 15);
+  assert.match(await a.text(`.funchip:has([data-id="${g.id}"])`), /guitar\s*45m\/1h30.*learning wonderwall/);
+  // reading: my own unit, pages, 10 a tap, 20 a day
+  await a.page.click(`[data-act="fun-open"][data-id="${r.id}"]`);
+  await a.page.click(`[data-act="fun-kind"][data-id="${r.id}"][data-k="unit"]`);
+  await typeInto(`[data-fun="unit"][data-id="${r.id}"]`, "pages");
+  await typeInto(`[data-fun="step"][data-id="${r.id}"]`, "10");
+  await typeInto(`[data-fun="goal"][data-id="${r.id}"]`, "20");
+  await a.page.click(`[data-act="fun-per"][data-id="${r.id}"][data-p="day"]`);
+  await a.page.click(`[data-act="fun-tap"][data-id="${r.id}"]`);
+  assert.match(await a.text(`.funchip:has([data-id="${r.id}"]) .fmain`), /reading\s*11\/20 pages today/);
+  assert.equal(await a.text("#big"), "100%", "hobbies never change the %");
+  await a.page.click('[data-act="wrap-open"]');
+  await a.page.waitForSelector(".post.wrap .rnote");
+  const hg = sent.context.fun.hobbies.find((h) => h.name === "guitar"), hr = sent.context.fun.hobbies.find((h) => h.name === "reading");
+  assert.deepEqual([hg.amount_last_7, hg.working_on, hg.goal], ["45m", "learning wonderwall", "1h30 a week"]);
+  assert.deepEqual([hr.today, hr.goal], ["11 pages", "20 pages a day"]);
+  await a.page.click('[data-tab="stats"]');
+  assert.match(await a.text(".wk"), /reading\s*for fun\s*11 pages \/ 140/);
+  await a.page.click('[data-tab="today"]');
+  await a.page.click(`[data-act="fun-open"][data-id="${g.id}"]`);
+  await a.page.click(`[data-act="fun-del"][data-id="${g.id}"]`);
+  s = await a.state();
+  assert.deepEqual(s.fun.items.map((x) => x.name), ["reading"]);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("sync merge: two devices that both changed things keep both", async () => {
+  const a = await open();
+  const merged = await a.page.evaluate(() => {
+    const base = { tracks: [{ id: "t", name: "cs", subs: [{ id: "s1", text: "hw", done: false }] }], goals: [], reminders: [], jobs: [], chat: [] };
+    const laptop = { ...structuredClone(base), updatedAt: 200, theme: "night",
+      journal: { "2026-11-27": { text: "laptop entry", mood: "good" }, "2026-11-28": { text: "morning: tired" } },
+      log: { "2026-11-28": { t: 30 } }, plan: { "2026-11-28": { targets: {}, tasks: [{ id: "a", text: "laundry", done: true }] } },
+      food: { limit: 0, water: 8, days: { "2026-11-28": { items: [{ id: "f1", name: "salad", cal: 600 }], water: 2 } } }, fun: { items: [{ id: "g", name: "guitar" }], log: { "2026-11-28": { g: 15 } } } };
+    laptop.tracks[0].subs[0].done = true;
+    const mac = { ...structuredClone(base), updatedAt: 100, theme: "paper",
+      journal: { "2026-11-26": { text: "mac entry" }, "2026-11-28": { text: "evening: better after a walk", mood: "meh" } },
+      log: { "2026-11-28": { t: 50 } }, plan: { "2026-11-28": { targets: {}, tasks: [{ id: "b", text: "call mom", done: false }] } },
+      food: { limit: 0, water: 8, days: { "2026-11-28": { items: [{ id: "f2", name: "burrito", cal: 900 }], water: 5 } } }, fun: { items: [{ id: "r", name: "reading" }], log: { "2026-11-28": { g: 30, r: 1 } } } };
+    mac.tracks[0].subs.push({ id: "s2", text: "lab", done: false });
+    return window.hopMerge(laptop, mac);
+  });
+  assert.deepEqual(Object.keys(merged.journal).sort(), ["2026-11-26", "2026-11-27", "2026-11-28"]);
+  assert.equal(merged.journal["2026-11-28"].text, "morning: tired\n\nevening: better after a walk");
+  assert.equal(merged.theme, "night", "settings come from the newer copy");
+  assert.equal(merged.log["2026-11-28"].t, 50);
+  assert.deepEqual(merged.plan["2026-11-28"].tasks.map((x) => x.text).sort(), ["call mom", "laundry"]);
+  assert.deepEqual(merged.tracks[0].subs.map((x) => [x.text, x.done]), [["hw", true], ["lab", false]]);
+  assert.deepEqual(merged.food.days["2026-11-28"].items.map((x) => x.name).sort(), ["burrito", "salad"]);
+  assert.equal(merged.food.days["2026-11-28"].water, 5);
+  assert.deepEqual([merged.fun.items.length, merged.fun.log["2026-11-28"].g, merged.fun.log["2026-11-28"].r], [2, 30, 1]);
+  assert.equal(merged.updatedAt, 201);
+  await a.close();
+});
+
+test("sync merge: a journal entry written here survives when another device saved meanwhile", async () => {
+  const st = seedState({ journal: { "2026-11-28": { text: "written on this device", mood: "good" } } });
+  const remote = { ...seedState({ journal: { "2026-11-27": { text: "written on the other device" } } }), updatedAt: NOW.getTime() + 5000 };
+  let pushed = null;
+  const a = await open({ state: st, api: { sync: (b) => {
+    if (b.op === "pull") return { state: pushed || remote, etag: String((pushed || remote).updatedAt) };
+    if (b.op === "push") { pushed = b.state; return { etag: String(b.state.updatedAt) }; }
+    return null;
+  } } });
+  await a.page.waitForTimeout(1500);
+  assert.ok(pushed, "the merge was saved back to the cloud");
+  assert.deepEqual(Object.keys(pushed.journal).sort(), ["2026-11-27", "2026-11-28"]);
+  const s = await a.state();
+  assert.equal(s.journal["2026-11-28"].text, "written on this device");
+  assert.equal(s.journal["2026-11-27"].text, "written on the other device");
   assert.deepEqual(a.errors, []);
   await a.close();
 });

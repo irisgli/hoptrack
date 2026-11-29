@@ -112,6 +112,7 @@ function fill(p) {
     summary: typeof p.summary === "string" ? p.summary : "",
     keywords: Array.isArray(p.keywords) ? p.keywords : [], // words from roles you apply to
     avoid: Array.isArray(p.avoid) ? p.avoid : [], // words that mean "not for me"
+    updates: Array.isArray(p.updates) ? p.updates : [], // [{ id, company, title, stage, on, at }] from your inbox
   };
 }
 
@@ -194,6 +195,21 @@ export default async function handler(req, res) {
       await saveProfile(path, p);
       return send(res, 200, { ok: true });
     }
+    // updates found in your inbox (by the scheduled Gmail check): new applications and stage changes
+    if (body.op === "push") {
+      const STAGE = new Set(["applied", "oa", "interview", "offer", "no"]);
+      const have = new Set((p.updates || []).map((u) => u.id));
+      const fresh = (Array.isArray(body.updates) ? body.updates : []).map((u) => ({
+        company: String(u.company || "").trim().slice(0, 80), title: String(u.title || "").trim().slice(0, 120),
+        stage: String(u.stage || "").toLowerCase(), on: /^\d{4}-\d{2}-\d{2}$/.test(u.on || "") ? u.on : new Date().toISOString().slice(0, 10),
+      })).filter((u) => u.company && STAGE.has(u.stage)).map((u) => ({ ...u, id: `${norm(u.company)}|${norm(u.title)}|${u.stage}` })).filter((u) => !have.has(u.id) && have.add(u.id));
+      p.updates = [...(p.updates || []), ...fresh.map((u) => ({ ...u, at: Date.now() }))].slice(-400);
+      // new applications also join the applied list, so the finder stops suggesting them
+      fresh.filter((u) => u.stage === "applied").forEach((u) => p.applied.push({ company: u.company, title: u.title, on: u.on }));
+      await saveProfile(path, p);
+      return send(res, 200, { ok: true, added: fresh.length });
+    }
+    if (body.op === "updates") return send(res, 200, { updates: (p.updates || []).slice(-200) });
     if (body.op === "profile") {
       // merge in what was learned from your inbox
       const inc = fill(body.profile || {});

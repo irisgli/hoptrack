@@ -945,3 +945,60 @@ body.mini .music { position: absolute; width: 1px; height: 1px; overflow: hidden
 .chartbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: -2px 2px 4px; }
 .chartbar small { opacity: .6; font-size: 13px; }
 .chartbar .seg button { font-size: 13px; }
+
+/* for fun */
+.funrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.funchip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 999px; background: var(--wash); font-size: 16px; }
+.funchip b { font-weight: 600; }
+.funchip small { opacity: .5; font-size: 12px; }
+.funchip svg { width: 14px; height: 14px; }
+.funchip.on { background: var(--btn); color: var(--btn-ink); }
+.funchip.edit { gap: 8px; padding-right: 6px; }
+.funchip.edit label { font-size: 13px; opacity: .7; display: inline-flex; align-items: center; gap: 4px; }
+.funchip.edit .numin { width: 36px; }
+.fdots { display: inline-flex; gap: 3px; }
+.fdots i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .25; }
+.fdots i.on { opacity: .9; }
+.funadd { flex: 1; min-width: 160px; }
+.funchip.plus { padding: 4px 12px; font-weight: 700; opacity: .7; }
+.fun-h { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+
+/* for fun, v2: chips with a color, a pencil for settings, and an optional "working on" line */
+.funchip { position: relative; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0; padding: 0; background: var(--wash); border-radius: 18px; user-select: none; -webkit-user-select: none; }
+.funchip .fmain { display: inline-flex; align-items: center; gap: 7px; padding: 7px 4px 7px 14px; font-size: 16px; border-radius: 18px; user-select: none; -webkit-user-select: none; }
+.funchip .fdot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; }
+.funchip .fpen { padding: 6px 10px 6px 4px; opacity: .35; border-radius: 18px; }
+.funchip .fpen svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.funchip:hover .fpen, .funchip.open .fpen { opacity: .8; }
+.funchip.on { background: color-mix(in srgb, var(--c) 45%, var(--wash)); color: inherit; }
+.funchip.on .fdot { box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 40%, transparent); }
+.funchip.open { outline: 2px solid color-mix(in srgb, var(--c) 70%, transparent); }
+.funchip .fnote2 { flex-basis: 100%; font-style: normal; font-size: 12px; opacity: .55; padding: 0 14px 7px 30px; margin-top: -5px; }
+.funchip.plus { padding: 6px 14px; font-weight: 700; opacity: .7; }
+.funpanel { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; border-left: 3px solid var(--c); }
+.funpanel .pref { display: flex; align-items: center; gap: 8px; }
+.funpanel .pref .field { flex: 1; }
+.fcolors { display: flex; gap: 8px; flex-wrap: wrap; }
+.swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; }
+.swatch.on { border-color: var(--ink); }
+.fdays { display: flex; gap: 6px; }
+.fday { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; padding: 6px 0; border-radius: 12px; background: var(--wash); font-weight: 600; user-select: none; }
+.fday small { font-size: 11px; opacity: .7; font-weight: 400; }
+.fday.on { background: var(--c); color: #2a2a2a; }
+.fday[disabled] { opacity: .3; }
+.link.danger { opacity: .6; }
+.funpanel .kv { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.funbox .funchip { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.funbox .funchip.on { background: color-mix(in srgb, var(--c) 45%, transparent); }
+.funbox .funpanel { border-left: 3px solid var(--c); padding-left: 12px; margin-left: 0; background: none; }
+.foodline { margin-top: 22px; }
+.funpanel .frow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 15px; }
+.funpanel .flab { width: 78px; flex: none; font-size: 14px; opacity: .6; }
+.funpanel .frow > .field { flex: 1; min-width: 120px; }
+.funpanel .frow .numin { width: 54px; text-align: center; }
+.funpanel .famt { display: inline-flex; align-items: center; gap: 8px; }
+.addbtn { font-size: 15px; font-weight: 600; opacity: .55; padding: 4px 2px; }
+.addbtn:hover { opacity: .9; }
+.funpanel { position: relative; }
+.funpanel .fclose { position: absolute; top: 8px; right: 8px; opacity: .6; }
+.addbtn { display: block; width: 100%; text-align: left; }
