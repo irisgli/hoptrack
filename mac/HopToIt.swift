@@ -148,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   private let defaults = UserDefaults.standard
   fileprivate let gsLogin = GradescopeLogin()
   fileprivate let gsReader = GradescopeReader()
+  fileprivate let icLogin = CampusLogin()
 
   private var siteURL: URL {
     URL(string: defaults.string(forKey: "url") ?? defaultURL) ?? URL(string: defaultURL)!
@@ -396,7 +397,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     if let sch = body["schedule"] as? [String: Any], let id = sch["id"] as? String, let at = sch["at"] as? Double {
       scheduleNotification(id: id, at: at, title: sch["title"] as? String ?? "hop to it", body: sch["body"] as? String ?? "")
     }
+    // Google sign-in has to happen in a real browser (Google blocks it inside app windows)
+    if let link = body["openURL"] as? String, let u = URL(string: link), u.scheme == "https", u.host == "accounts.google.com" {
+      NSWorkspace.shared.open(u)
+    }
     if body["gsLogin"] as? Bool == true { openGradescopeLogin() }
+    if let link = body["icLogin"] as? String { openCampusLogin(link) }
+    if body["icFetch"] as? Bool == true { fetchCampus() }
+    if body["icLogout"] as? Bool == true { forgetCampus() }
     if body["gsFetch"] as? Bool == true { fetchGradescope() }
     if body["gsLogout"] as? Bool == true { forgetGradescope() }
     if let id = body["cancel"] as? String {
@@ -475,10 +483,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 private let gsBase = "https://www.gradescope.com"
 private let gsUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
 
-/// Keeps the Gradescope sign-in across restarts: its cookies only last for the session, so they're saved in the keychain.
-enum GSKeychain {
-  private static let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "HopToIt Gradescope", kSecAttrAccount as String: "cookies"]
-  static func save(_ cookies: [HTTPCookie]) {
+/// Keeps a school sign-in across restarts: its cookies only last for the session, so they're saved in the keychain.
+struct CookieVault {
+  let service: String
+  private var query: [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "cookies"] }
+  func save(_ cookies: [HTTPCookie]) {
     let list = cookies.compactMap { c -> [String: String]? in
       var d: [String: String] = [:]
       c.properties?.forEach { d[$0.key.rawValue] = "\($0.value)" }
@@ -491,7 +500,7 @@ enum GSKeychain {
     var add = query; add[kSecValueData as String] = data
     SecItemAdd(add as CFDictionary, nil)
   }
-  static func load() -> [HTTPCookie] {
+  func load() -> [HTTPCookie] {
     var q = query; q[kSecReturnData as String] = true
     var out: AnyObject?
     guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data,
@@ -503,8 +512,10 @@ enum GSKeychain {
       return HTTPCookie(properties: props)
     }
   }
-  static func clear() { SecItemDelete(query as CFDictionary) }
+  func clear() { SecItemDelete(query as CFDictionary) }
 }
+let GSKeychain = CookieVault(service: "HopToIt Gradescope")
+let ICKeychain = CookieVault(service: "HopToIt Infinite Campus")
 
 /// Watches the sign-in window and closes it once Gradescope shows your account.
 final class GradescopeLogin: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
@@ -752,5 +763,128 @@ enum Main {
     app.delegate = delegate
     app.setActivationPolicy(.regular)
     app.run()
+  }
+}
+
+// MARK: Infinite Campus through your own sign-in (every district has its own site)
+
+/// Watches the district sign-in window and closes it once the student portal answers for your account.
+final class CampusLogin: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+  var window: NSWindow?
+  var host = ""
+  var done: ((Bool) -> Void)?
+  private var finished = false
+  func start(host: String) { self.host = host; finished = false }
+  private func finish(_ ok: Bool) {
+    guard !finished else { return }
+    finished = true
+    let w = window; window = nil
+    w?.close()
+    done?(ok)
+  }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard webView.url?.host == host else { return }
+    // signed in once the portal's assignment list answers with data
+    let probe = "const r = await fetch('/campus/api/portal/assignment/listView', { credentials: 'include', headers: { accept: 'application/json' } }); return r.ok && (r.headers.get('content-type') || '').includes('json');"
+    webView.callAsyncJavaScript(probe, arguments: [:], in: nil, in: .page) { [weak self] result in
+      if case .success(let v) = result, (v as? Bool) == true { self?.finish(true) }
+    }
+  }
+  // closing the window yourself counts as giving up for now
+  func windowWillClose(_ notification: Notification) { finish(false) }
+  // district sign-in pages (Google, Clever) sometimes open a popup; keep it in the same window
+  func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+    if let url = action.request.url { webView.load(URLRequest(url: url)) }
+    return nil
+  }
+}
+
+extension AppDelegate {
+  private var campusURL: URL? {
+    guard let s = UserDefaults.standard.string(forKey: "icURL"), let u = URL(string: s), u.scheme == "https", u.host != nil else { return nil }
+    return u
+  }
+  private func campusCookies(_ all: [HTTPCookie], host: String) -> [HTTPCookie] {
+    all.filter { c in let d = c.domain.hasPrefix(".") ? String(c.domain.dropFirst()) : c.domain; return host == d || host.hasSuffix("." + d) }
+  }
+
+  /// Opens the link you use to sign in to Infinite Campus in a window, so district logins work.
+  func openCampusLogin(_ link: String) {
+    guard let u = URL(string: link), u.scheme == "https", let host = u.host else { return }
+    UserDefaults.standard.set(link, forKey: "icURL")
+    let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 740), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    w.title = "Sign in to Infinite Campus"
+    w.isReleasedWhenClosed = false
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .default()
+    let view = WKWebView(frame: w.contentView!.bounds, configuration: config)
+    view.autoresizingMask = [.width, .height]
+    view.customUserAgent = gsUA
+    icLogin.window = w
+    icLogin.start(host: host)
+    w.delegate = icLogin
+    icLogin.done = { [weak self] ok in
+      WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+        guard let self = self else { return }
+        let mine = self.campusCookies(cookies, host: host)
+        if ok && !mine.isEmpty { ICKeychain.save(mine) }
+        DispatchQueue.main.async {
+          self.web.evaluateJavaScript("window.hopIcSignedIn && window.hopIcSignedIn(\(ok && !mine.isEmpty))")
+          self.show()
+        }
+      }
+    }
+    view.navigationDelegate = icLogin
+    view.uiDelegate = icLogin
+    w.contentView = view
+    w.center()
+    view.load(URLRequest(url: u))
+    NSApp.activate(ignoringOtherApps: true)
+    w.makeKeyAndOrderFront(nil)
+  }
+
+  func forgetCampus() {
+    ICKeychain.clear()
+    if let host = campusURL?.host {
+      let store = WKWebsiteDataStore.default().httpCookieStore
+      store.getAllCookies { [weak self] cookies in self?.campusCookies(cookies, host: host).forEach { store.delete($0) } }
+    }
+    UserDefaults.standard.removeObject(forKey: "icURL")
+  }
+
+  /// Reads the student portal's assignment list with the saved sign-in and hands it to the page.
+  func fetchCampus() {
+    guard let host = campusURL?.host else { return }
+    var saved = ICKeychain.load()
+    guard !saved.isEmpty else { deliverCampus(["ok": false, "signedOut": true]); return }
+    var req = URLRequest(url: URL(string: "https://\(host)/campus/api/portal/assignment/listView")!)
+    req.httpShouldHandleCookies = false
+    HTTPCookie.requestHeaderFields(with: saved).forEach { req.setValue($0.value, forHTTPHeaderField: $0.key) }
+    req.setValue("application/json", forHTTPHeaderField: "Accept")
+    req.setValue(gsUA, forHTTPHeaderField: "User-Agent")
+    req.timeoutInterval = 30
+    URLSession.shared.dataTask(with: req) { [weak self] data, resp, _ in
+      let http = resp as? HTTPURLResponse
+      // the portal refreshes its session cookies; keep the newest ones
+      if let http = http, let url = http.url, let fields = http.allHeaderFields as? [String: String] {
+        let fresh = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
+        if !fresh.isEmpty {
+          saved = saved.filter { old in !fresh.contains { $0.name == old.name } } + fresh
+          ICKeychain.save(saved)
+        }
+      }
+      guard http?.statusCode == 200, let data = data, let list = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
+        let code = http?.statusCode ?? 0
+        self?.deliverCampus(["ok": false, "signedOut": code == 401 || code == 403 || code == 200 || (300..<400).contains(code), "status": code])
+        return
+      }
+      self?.deliverCampus(["ok": true, "host": host, "items": list])
+    }.resume()
+  }
+
+  private func deliverCampus(_ payload: [String: Any]) {
+    guard let data = try? JSONSerialization.data(withJSONObject: payload), var json = String(data: data, encoding: .utf8) else { return }
+    json = json.replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    DispatchQueue.main.async { self.web.evaluateJavaScript("window.hopIcData && window.hopIcData(\(json))") }
   }
 }

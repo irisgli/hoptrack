@@ -38,20 +38,12 @@
   ];
   const track = (id, name, unit, target, days, match) => ({ id, name, unit, target, days: [...days], match, subs: [] });
   const defaults = () => ({
-    v: 5, name: "iris", good: 70, mascot: null, theme: "paper", updatedAt: 0,
-    colors: { primary: null, secondary: null }, journal: {}, goals: [], chat: [], jobs: [], reviews: {}, wraps: {}, reminders: [], focusLog: {}, lc: { topic: "hashing", probs: [], seeded: false }, music: { url: "", open: false }, exams: {}, book: { title: "", page: 0, total: 0 }, booksDone: [], nudge: { on: false, time: "17:00" },
-    profile: { motto: "", school: "UC Berkeley", focusGoal: 4 },
+    v: 5, name: "", good: 70, mascot: null, theme: "paper", updatedAt: 0,
+    colors: { primary: null, secondary: null }, journal: {}, goals: [], chat: [], jobs: [], reviews: {}, wraps: {}, reminders: [], focusLog: {}, lc: { topic: "hashing", probs: [], seeded: true }, music: { url: "", open: false }, exams: {}, charts: { range: "7", metric: "pct", heat: "4m" }, food: { limit: 0, water: 8, days: {} }, book: { title: "", page: 0, total: 0 }, booksDone: [], nudge: { on: false, time: "17:00" },
+    profile: { motto: "", school: "", focusGoal: 4 },
     pomo: { on: true, focus: 25, short: 5, long: 15, every: 4, autoBreak: true, sound: true },
-    brk: null, pomoDone: { day: "", n: 0 }, pomoTotal: 0, show: { todos: true, coming: true }, since: todayKey(), mini: false,
-    tracks: [
-      track("cs188", "CS 188", "min", 60, ALL, "CS 188, COMPSCI 188"),
-      track("cs187", "CS 187", "min", 60, ALL, "CS 187, COMPSCI 187"),
-      track("data140", "DATA 140", "min", 60, ALL, "DATA 140, DATA C140, STAT C140, STAT 140"),
-      track("jobs", "job apps", "count", 3, [1, 2, 3, 4, 5], ""),
-      track("leet", "leetcode", "count", 2, ALL, ""),
-      track("abs", "exercise + abs", "min", 30, ALL, ""),
-      track("read", "reading", "min", 20, ALL, ""),
-    ],
+    brk: null, pomoDone: { day: "", n: 0 }, pomoTotal: 0, show: { todos: true, coming: true, food: true }, since: todayKey(), mini: false,
+    tracks: [], // new people start blank and add their own
     log: {}, plan: {}, feeds: [], inbox: [], imported: {}, lastSync: 0, running: null,
   });
 
@@ -76,13 +68,17 @@
     s.lc = { ...d.lc, ...(s.lc || {}) };
     s.music = { ...d.music, ...(s.music || {}) };
     s.exams = s.exams || {};
+    s.charts = { ...d.charts, ...(s.charts || {}) };
+    s.food = { ...d.food, ...(s.food || {}) };
+    if (!s.food.since) { const first = Object.keys(s.food.days).filter((k) => s.food.days[k].water).sort()[0]; if (first) s.food.since = first; }
     if (!s.lc.seeded) {
       // the Crusoe final round bank, so prep has a finish line
       s.lc.probs = CRUSOE.map((x) => ({ id: uid(), ...x, crusoe: true, how: "todo", log: [] })).concat(s.lc.probs || []);
       s.lc.seeded = true;
     }
     // newer Crusoe reports get added to an existing bank
-    CRUSOE.forEach((x) => { if (!s.lc.probs.some((p) => p.crusoe && p.name === x.name)) s.lc.probs.push({ id: uid(), ...x, crusoe: true, how: "todo", log: [] }); });
+    // newer Crusoe reports only join a bank that already exists
+    if (s.lc.probs.some((p) => p.crusoe)) CRUSOE.forEach((x) => { if (!s.lc.probs.some((p) => p.crusoe && p.name === x.name)) s.lc.probs.push({ id: uid(), ...x, crusoe: true, how: "todo", log: [] }); });
     s.book = { ...d.book, ...(s.book || {}) };
     s.booksDone = s.booksDone || [];
     s.nudge = { ...d.nudge, ...(s.nudge || {}) };
@@ -191,7 +187,6 @@
   let viewDay = todayKey();
   let open = null;
   let renaming = null;
-  let statRange = 14;
   const prevVal = {};
   const popped = location.hash === "#mini";
 
@@ -220,12 +215,17 @@
   const setVal = (k, id, v) => { S.log[k] = S.log[k] || {}; S.log[k][id] = Math.max(0, Math.round(v * 100) / 100); };
   const ratio = (t, k) => { const g = targetFor(t, k); return g > 0 ? Math.min(1, val(k, t.id) / g) : 0; };
 
+  /** Water counts as one more item in the day, from the first day you logged a cup (so old days don't change). */
+  const waterCounts = (k) => S.show.food && S.food.since && k >= S.food.since;
+  const waterRatio = (k) => Math.min(1, ((S.food.days[k] || {}).water || 0) / (Number(S.food.water) || 8));
   function dayScore(k) {
     const ts = activeTracks(k);
     const tasks = peekPlan(k).tasks;
-    const n = ts.length + tasks.length;
+    const water = waterCounts(k);
+    const n = ts.length + tasks.length + (water ? 1 : 0);
     if (!n) return null;
     let sum = 0, done = 0;
+    if (water) { const r = waterRatio(k); sum += r; if (r >= 1) done++; }
     ts.forEach((t) => { const r = ratio(t, k); sum += r; if (r >= 1) done++; });
     tasks.forEach((x) => { if (x.done) { sum += 1; done++; } });
     return { score: sum / n, done, total: n };
@@ -449,7 +449,7 @@
       $("#subLabel").textContent = ds && ds.score >= 1 ? "all done!" : word;
     }
     if (!run || !S.running.dur) {
-      const segs = activeTracks(k).map((t) => ratio(t, k)).concat(peekPlan(k).tasks.map((x) => (x.done ? 1 : 0)));
+      const segs = activeTracks(k).map((t) => ratio(t, k)).concat(peekPlan(k).tasks.map((x) => (x.done ? 1 : 0))).concat(waterCounts(k) ? [waterRatio(k)] : []);
       $("#dots").innerHTML = segs.map((r) => `<i class="dot ${r >= 1 ? "full" : r > 0 ? "half" : ""}"></i>`).join("");
     }
     renderMini(run);
@@ -487,7 +487,16 @@
         want.nudge = { at: at.getTime(), title: "a little nudge from bunny", body: `${list} ${untouched.length > 1 ? "haven't" : "hasn't"} been touched today` };
       }
     }
-    ["pomo", "brk", "nudge"].forEach((id) => macPost(id, want[id] ? { schedule: { id, ...want[id] } } : { cancel: id }));
+    // water: every 2 hours after your last cup, 9am to 9pm, until the goal is met
+    {
+      const f = peekFood(tk), goal = Number(S.food.water) || 8;
+      if (S.show.food && f.water < goal) {
+        const at = Math.max(f.lastDrink || 0, Date.now()) + 2 * 3600e3;
+        const h = new Date(at).getHours();
+        if (h >= 9 && h < 21 && dkey(new Date(at)) === tk) want.water = { at, title: "water break", body: `${f.water}/${goal} cups so far today. grab a glass` };
+      }
+    }
+    ["pomo", "brk", "nudge", "water"].forEach((id) => macPost(id, want[id] ? { schedule: { id, ...want[id] } } : { cancel: id }));
     // deadline alerts: a day before and 3 hours before, for everything due in the next 2 weeks
     const dueWant = {};
     const add = (x, where) => {
@@ -521,6 +530,62 @@
     const ctl = `<button class="rb solid" data-act="play" data-id="${next.id}" aria-label="${run ? "pause" : "start"} ${esc(next.name)}">${run ? I.pause : I.play}</button>`
       + (next.unit === "count" && !run ? `<button class="rb" data-act="inc" data-id="${next.id}" aria-label="add one ${esc(next.name)}">${I.plus}</button>` : "");
     mn.innerHTML = `<span>${run ? "on" : "next"} <b>${esc(next.name)}</b> ${fmtAmt(next, val(tk, next.id), targetFor(next, tk))}</span>${ctl}`;
+  }
+
+  /* food and water: say what you ate, bunny looks up the calories */
+  const foodDay = (k) => (S.food.days[k] = S.food.days[k] || { items: [], water: 0, lastDrink: 0 });
+  const peekFood = (k) => S.food.days[k] || { items: [], water: 0, lastDrink: 0 };
+  const calsOn = (k) => peekFood(k).items.reduce((n, x) => n + (Number(x.cal) || 0), 0);
+  const CUP = '<svg viewBox="0 0 24 24"><path d="M6 4h12l-1.6 15.2a2 2 0 0 1-2 1.8H9.6a2 2 0 0 1-2-1.8z"/><path class="w" d="M7.4 10h9.2l-1.1 9.1a1 1 0 0 1-1 .9H9.5a1 1 0 0 1-1-.9z"/></svg>';
+  let foodOpen = false;
+  /** Averages over the days you logged anything: calories, days at or under your limit, cups of water. */
+  function foodStats(keys) {
+    const logged = keys.filter((k) => peekFood(k).items.some((x) => x.cal));
+    const watered = keys.filter((k) => S.food.since && k >= S.food.since);
+    const lim = Number(S.food.limit) || 0;
+    const cals = logged.map(calsOn);
+    return {
+      days: logged.length,
+      avgCal: cals.length ? Math.round(cals.reduce((a, b) => a + b, 0) / cals.length) : 0,
+      underLimit: lim ? cals.filter((c) => c <= lim).length : null,
+      limit: lim || null,
+      avgWater: watered.length ? +(watered.reduce((n, k) => n + (peekFood(k).water || 0), 0) / watered.length).toFixed(1) : null,
+      waterGoal: Number(S.food.water) || 8,
+    };
+  }
+  const foodUsed = () => S.show.food && Object.values(S.food.days).some((d) => d.water || (d.items || []).length);
+  /** One line at the bottom of today ("840 / 1,800 cal · 3/8 cups"); tap it for the full card. */
+  function foodUI(k) {
+    const f = peekFood(k), cal = calsOn(k), lim = Number(S.food.limit) || 0, goal = Number(S.food.water) || 8;
+    const over = lim && cal > lim;
+    if (!foodOpen) {
+      return `<button class="foodline" data-act="food-open" aria-expanded="false"><span class="fl-t">food & water</span>`
+        + `<span class="fl-v">${cal.toLocaleString()}${lim ? ` / ${lim.toLocaleString()}` : ""} cal</span><span class="fl-cup">${CUP}</span><span class="fl-v">${f.water}/${goal}</span>${I.car}</button>`;
+    }
+    return `<div class="sec"><div class="sec-h"><button class="fl-close" data-act="food-open" aria-expanded="true">food & water ${I.car}</button> <small>${cal ? `${cal.toLocaleString()}${lim ? ` / ${lim.toLocaleString()}` : ""} cal` : lim ? `0 / ${lim.toLocaleString()} cal` : ""}</small></div><div class="box food">
+      ${lim ? `<div class="calbar ${over ? "over" : ""}"><i style="width:${Math.min(100, (cal / lim) * 100)}%"></i></div>` : ""}
+      <div class="water">${Array.from({ length: goal }, (_, i) => `<button class="cup ${i < f.water ? "on" : ""}" data-act="water" data-n="${i + 1}" aria-label="${i + 1} cups of water">${CUP}</button>`).join("")}<small>${f.water}/${goal} cups</small></div>
+      ${f.items.length ? `<ul class="subs">${f.items.map((x) => `<li class="item fooditem"><span class="txt">${esc(x.name)}${x.note ? `<em class="fnote">${esc(x.note)}</em>` : ""}</span>${x.pending ? `<span class="more">looking it up...</span>` : `<input class="numin fcal" data-food="cal" data-fid="${x.id}" value="${x.cal ?? ""}" placeholder="cal" inputmode="numeric" aria-label="calories for ${esc(x.name)}">`}<button class="x" data-act="food-del" data-fid="${x.id}" aria-label="remove ${esc(x.name)}">${I.x}</button></li>`).join("")}</ul>` : ""}
+      <input class="addin" data-add="food" placeholder="what did you eat?" maxlength="200">
+      ${!lim ? `<button class="link" data-tab="me">set a calorie limit</button>` : ""}
+    </div></div>`;
+  }
+  async function addFood(text) {
+    const k = todayKey(), day = foodDay(k);
+    const tmp = { id: uid(), name: text, cal: null, pending: true };
+    day.items.push(tmp);
+    save(); render();
+    try {
+      const r = await fetch("api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: cloud.key, mode: "food", context: { text, near: S.profile.city || S.profile.school || "" } }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "couldn't look it up");
+      const items = (j.items || []).filter((x) => x && x.name).map((x) => ({ id: uid(), name: String(x.name).slice(0, 80), cal: Math.max(0, Math.round(Number(x.calories) || 0)), note: String(x.source || "").slice(0, 60) }));
+      day.items.splice(day.items.indexOf(tmp), 1, ...(items.length ? items : [{ ...tmp, pending: false }]));
+    } catch (e) {
+      delete tmp.pending;
+      toast(`${e.message}. type the calories in`);
+    }
+    save(); render();
   }
 
   /* today */
@@ -713,12 +778,12 @@
     const n = td.solo + td.hints + td.solution;
     const readyAll = S.lc.probs.filter(isReady).length;
     return `<div class="lc">
-      <label class="lctopic">crusoe final round <input class="field" type="date" data-lc="interview" value="${esc(S.lc.interview || "")}" aria-label="interview date"></label>
-      ${pace.days !== null ? `<p class="lcpace ${pace.behind ? "hot" : ""}">${pace.days >= 0 ? `${pace.days} days left` : "done!"} · crusoe bank ready ${pace.ready}/${pace.bank}${pace.behind ? " · behind pace" : ""}</p>` : ""}
+      <label class="lctopic">${pace.bank ? "crusoe final round" : "interview date"} <input class="field" type="date" data-lc="interview" value="${esc(S.lc.interview || "")}" aria-label="interview date"></label>
+      ${pace.days !== null ? `<p class="lcpace ${pace.behind ? "hot" : ""}">${pace.days >= 0 ? `${pace.days} days left` : "done!"}${pace.bank ? ` · crusoe bank ready ${pace.ready}/${pace.bank}` : ` · ${S.lc.probs.filter(isReady).length} interview ready`}${pace.behind ? " · behind pace" : ""}</p>` : ""}
       <div class="jobsum"><span><b>${n}</b> today</span><span><b>${td.solo}</b> solo</span><span><b>${readyAll}</b> interview ready</span></div>
       ${due.length ? `<div class="sec-h"><span>redo today</span></div><ul class="subs">${due.map(row).join("")}</ul>` : ""}
       <div class="lctopics">${TOPICS.filter((x) => lcTopicsAll || x === S.lc.topic || S.lc.probs.some((p) => p.topic === x && p.log.length)).map((x) => { const r = topicReady(x); return `<button class="upill ${S.lc.topic === x ? "on" : ""}" data-act="lc-topic" data-k="${esc(x)}">${esc(x)} <small>${r.ready}/${r.total}</small></button>`; }).join("")}<button class="link" data-act="lc-topics">${lcTopicsAll ? "fewer" : "more topics"}</button></div>
-      <div class="sec-h"><span>crusoe bank</span></div><ul class="subs">${S.lc.probs.filter((p) => p.crusoe).map(row).join("")}</ul>
+      ${pace.bank ? `<div class="sec-h"><span>crusoe bank</span></div><ul class="subs">${S.lc.probs.filter((p) => p.crusoe).map(row).join("")}</ul>` : ""}
       <div class="sec-h"><span>${esc(S.lc.topic)}</span></div>
       <ul class="subs">${[...tp.mine, ...libShown].map(row).join("")}</ul>
       ${tp.lib.length > libShown.length ? `<button class="link" data-act="lc-all">show all ${tp.mine.length + tp.lib.length} in ${esc(S.lc.topic)}</button>` : ""}
@@ -842,6 +907,7 @@
         focus_hours: +(w.focus / 60).toFixed(1), best_day: w.best ? prettyDate(fromKey(w.best.k)) : null, slipped: w.slip ? { track: w.slip.name, percent: Math.round(w.slip.r * 100) } : null,
         moods: Array.from({ length: 7 }, (_, i) => dkey(addDays(new Date(), i - 6))).map((k) => S.journal[k] && S.journal[k].mood && moodOf(S.journal[k].mood) ? moodOf(S.journal[k].mood).id : null),
         goals: S.goals.map((g) => ({ title: g.title, percent: goalPct(g) })),
+        food: foodUsed() ? (({ avgCal, days, underLimit, limit, avgWater, waterGoal }) => ({ avg_calories: avgCal, days_logged: days, days_in_limit: underLimit, limit, avg_water_cups: avgWater, water_goal: waterGoal }))(foodStats(Array.from({ length: 7 }, (_, i) => dkey(addDays(new Date(), i - 6))))) : null,
       } }) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "no note");
@@ -911,7 +977,7 @@
   async function schoolCall(body) {
     const r = await fetch("api/school", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key: cloud.key, ...body }) });
     const j = await r.json();
-    if (j.connected) { school.status = j.connected; S.schoolOn = !!(j.connected.canvas || j.connected.ed || j.connected.gradescope); }
+    if (j.connected) { school.status = j.connected; S.schoolOn = !!(j.connected.canvas || j.connected.ed || j.connected.gradescope || j.connected.classroom); }
     if (!r.ok) throw new Error(j.error || "couldn't reach school");
     return j;
   }
@@ -957,8 +1023,61 @@
   };
   window.hopSchoolSync = () => schoolSync(true);
 
+  /* Infinite Campus, read by the Mac app with your district sign-in */
+  /** "2026-12-01T23:59:00" is local time; a bare "2026-12-01" means the end of that day. */
+  function campusDue(v) {
+    if (!v) return 0;
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/.exec(String(v));
+    if (!m) return Date.parse(v) || 0;
+    if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(String(v))) return Date.parse(v);
+    return new Date(+m[1], +m[2] - 1, +m[3], m[4] ? +m[4] : 23, m[5] ? +m[5] : 59).getTime();
+  }
+  /** The portal's assignment list as school items: due soon (or missing in the last 2 weeks), turned in or graded counts as done. */
+  function parseCampus(list, host) {
+    const now = Date.now();
+    return (Array.isArray(list) ? list : []).map((a) => {
+      const title = String(a.assignmentName || a.name || a.title || "").trim();
+      const due = campusDue(a.dueDate || a.due || a.dueDateTime);
+      const graded = [a.scorePoints, a.score, a.scorePercentage].some((v) => v !== undefined && v !== null && v !== "" && !/^m|^-$/i.test(String(v)));
+      const done = !a.missing && !!(a.turnedIn || a.turnedInOnline || a.submitted || a.completed || graded);
+      const course = String(a.courseName || a.sectionName || a.courseTitle || "").trim();
+      const id = `ic-${a.objectSectionID || a.sectionID || ""}-${a.objectID || a.assignmentID || a.groupActivityID || title}`;
+      return { src: "campus", id, title, course, due, done, missing: !!a.missing, url: host ? `https://${host}/campus/nav-wrapper/student/portal/student/today` : "" };
+    }).filter((x) => x.title && x.due && (x.missing ? x.due > now - 14 * 864e5 : x.due > now - 2 * 864e5) && x.due < now + 28 * 864e5);
+  }
+  window.hopIcSignedIn = (ok) => {
+    if (!ok) { toast("Infinite Campus sign-in didn't finish"); render(); return; }
+    S.icOk = true; save(); toast("checking Infinite Campus...");
+    if (mac) mac.postMessage({ icFetch: true });
+    render();
+  };
+  window.hopIcData = (p) => {
+    if (!p || !p.ok) {
+      if (p && p.signedOut && S.icOk) { S.icOk = false; S.icInfo = ""; toast("Infinite Campus signed you out. sign in again in me"); save(); render(); }
+      return;
+    }
+    const items = parseCampus(p.items, p.host);
+    S.icInfo = `${(p.items || []).length} assignments, ${items.filter((x) => !x.done).length} due soon`;
+    const added = mergeSchool(items);
+    if (added) toast(`${added} new from Infinite Campus`);
+    save(); render();
+  };
+  /** After signing in to Google in the browser: pick up the connection and pull assignments. */
+  async function gcCheck(loud) {
+    if (!(school.status && school.status.classroomWaiting)) return;
+    try {
+      const j = await schoolCall({ op: "status" });
+      if (j.connected.classroom) { toast("Google Classroom connected"); schoolSync(); }
+      else if (loud) toast(j.connected.classroomWaiting ? "not finished yet. sign in in your browser first" : "that sign-in expired. tap connect again");
+      render();
+    } catch (e) { if (loud) toast(e.message); }
+  }
+  window.addEventListener("focus", () => gcCheck(false));
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) gcCheck(false); });
+
   async function schoolSync(quiet) {
     if (mac) mac.postMessage({ gsFetch: true }); // uses your Gradescope sign-in if there is one
+    if (mac && S.icOk) mac.postMessage({ icFetch: true });
     if (!S.schoolOn) { school.at = Date.now(); return; }
     if (school.busy) return;
     school.busy = true; if (!quiet) render();
@@ -1005,7 +1124,7 @@
       const ids = [`${it.src}:${it.id}`];
       const g = groups.find((x) => x.home === home && norm(x.title) === norm(it.title) && Math.abs(x.due - it.due) < 864e5);
       if (g) { g.ids.push(...ids); g.done = g.done || !!it.done; if (it.src === "gradescope") { g.url = it.url || g.url; g.due = it.due; } }
-      else groups.push({ home, t, title: it.title, due: it.due, url: it.url, done: !!it.done, ids, course: it.course });
+      else groups.push({ home, t, title: it.title, due: it.due, url: it.url, done: !!it.done, ids, course: it.course, missing: !!it.missing });
     });
     const held = schoolHoldings();
     let added = 0;
@@ -1035,7 +1154,7 @@
         return;
       }
       if (g.ids.some((id) => S.imported[id]) || S.imported[key] || g.done) return; // you removed it before, or it's already submitted
-      if (g.due < Date.now() - 2 * 864e5) return;
+      if (g.due < Date.now() - 2 * 864e5 && !g.missing) return; // missing work (Infinite Campus) is still owed, so it comes in
       g.ids.forEach((id) => { S.imported[id] = 1; });
       S.imported[key] = 1;
       const dk = dueKey(g.due);
@@ -1106,8 +1225,17 @@
     if (!school.status && !school.busy) { school.busy = true; schoolCall({ op: "status" }).catch(() => {}).finally(() => { school.busy = false; render(); }); }
     const st = school.status || {};
     const row = (name, on, form) => `<div class="srow"><b>${name}</b>${on ? `<span class="ok">connected${typeof on === "string" ? ` as ${esc(on)}` : ""}</span><button class="link" data-act="school-off" data-s="${name}">disconnect</button>` : form}</div>`;
+    const gcRow = st.classroomReady || st.classroom ? row("google classroom", st.classroom, st.classroomWaiting
+      ? `<p class="help">finish signing in to Google in your browser, then come back</p><button class="link" data-act="gc-check">I'm done</button>`
+      : `<button class="pill solid gsbtn" data-act="gc-connect">connect Google Classroom</button><p class="help">signs in with Google in your browser. your assignments and due dates come in on their own</p>`) : "";
+    const icRow = row("infinite campus", S.icOk ? "your district login" : "", mac
+      ? `<input class="field" type="url" data-ic="url" value="${esc(S.icUrl || "")}" placeholder="the link you use to sign in" aria-label="Infinite Campus sign-in link"><button class="pill solid gsbtn" data-act="ic-login">sign in to Infinite Campus</button><p class="help">opens your district's page in a window, so school logins work too</p>`
+      : `<p class="help">to connect Infinite Campus, use the Mac app</p>`);
     return `<div class="panelbox school">
       <span class="t">school</span>
+      ${gcRow}
+      ${icRow}
+      ${S.icOk && S.icInfo ? `<p class="help">infinite campus: ${esc(S.icInfo)}</p>` : ""}
       ${row("canvas", st.canvas, `<input class="field" type="url" data-school="canvas" placeholder="calendar feed link" aria-label="Canvas calendar feed link"><p class="help">bCourses, calendar, then "calendar feed" at the bottom right</p>`)}
       ${row("ed", st.ed, `<input class="field" type="password" data-school="ed" placeholder="API token" aria-label="Ed API token" autocomplete="off"><p class="help">edstem.org, settings, API tokens, then create one</p>`)}
       ${row("gradescope", st.gradescope || (S.gsMac && mac ? "your school login" : ""), `${mac ? `<button class="pill solid gsbtn" data-act="gs-login">sign in to Gradescope</button><p class="help">opens Gradescope in a window, so CalNet works too</p>` : `<p class="help">to sign in with CalNet, do it from the Mac app</p>`}
@@ -1211,9 +1339,15 @@
         classes: S.tracks.filter(isCourse).map((t) => { const fin = finalFor(t), ex = S.exams[t.id] || []; return { name: t.name, minutes_last_7_days: Math.round(weekMin(t, k)), final_in_days: fin ? daysUntil(fin.on) : null, practice_exams: `${ex.filter((x) => x.doneOn).length}/${ex.length} done`, scores: ex.filter((x) => x.score).map((x) => `${x.name}: ${x.score}`) }; }),
         days_to_final: fin ? { exam: fin.text, days: daysUntil(fin.on) } : null,
         journal_today: journalFor(k, 3000),
+        food: foodUsed() ? {
+          calories: calsOn(k), limit: Number(S.food.limit) || null, water_cups: peekFood(k).water, water_goal: Number(S.food.water) || 8,
+          meals: peekFood(k).items.map((x) => `${x.name}${x.cal ? ` (${x.cal})` : ""}`),
+          last_7_days: (({ avgCal, days, underLimit, avgWater }) => ({ avg_calories: avgCal, days_logged: days, days_in_limit: underLimit, avg_water_cups: avgWater }))(foodStats(Array.from({ length: 7 }, (_, i) => shiftKey(k, -1 - i)))),
+        } : null,
         recent_days: Array.from({ length: 6 }, (_, i) => {
           const d = shiftKey(k, -1 - i), pf = wrapFacts(d), jn = journalFor(d, 500);
-          return { day: dayWord(d), minutes: Math.round(pf.focus), things_done: pf.things, verdict: pf.verdict[0], ...(jn ? { journal: jn } : {}) };
+          return { day: dayWord(d), minutes: Math.round(pf.focus), things_done: pf.things, verdict: pf.verdict[0], ...(jn ? { journal: jn } : {}),
+            ...(foodUsed() ? { calories: calsOn(d) || null, water_cups: S.food.since && d >= S.food.since ? peekFood(d).water || 0 : null } : {}) };
         }),
       } }) });
       const j = await r.json();
@@ -1722,10 +1856,10 @@
     const weekLink = isToday && (dow === 0 || dow === 1) ? `<button class="link weeklink" data-act="go-review">your week in review</button>` : "";
     const list = (isToday ? remindersUI() + dueStrip() + weekLink + planUI() : "")
       + `<div class="sec-h daily-h"><span>daily</span>${isToday && !planSuggest ? `<button class="link plan-btn" data-act="plan-day">plan my day</button>` : ""}</div>`
-      + (ts.length ? `<div class="list">${rows}</div>` : `<div class="empty">nothing planned. bring a track back below</div>`);
+      + (ts.length ? `<div class="list">${rows}</div>` : (S.tracks.length ? `<div class="empty">nothing planned. bring a track back below</div>` : `<div class="empty">add your first daily below: a class, leetcode, the gym, anything you want to show up for</div>`));
     const wrap = isToday ? wrapUI() : "";
     const wrapBtn = isToday && !wrap && new Date().getHours() >= 17 ? `<button class="link wrapbtn" data-act="wrap-open">how did today go?</button>` : "";
-    return nav + wrap + list + (S.show.todos ? taskSec : "") + offLine + wrapBtn;
+    return nav + wrap + list + (S.show.todos ? taskSec : "") + (S.show.food && isToday ? foodUI(k) : "") + offLine + wrapBtn;
   }
 
   /* stats */
@@ -1745,30 +1879,60 @@
     return { cur, best };
   }
 
-  function barChart(n) {
+  /**
+   * Progress bars by day, week or month. Each bar is the average completion of its days (or total hours).
+   * range: "7" | "30" | "weeks" | "months"; metric: "pct" | "hours"
+   */
+  function buckets(range) {
+    const today = new Date();
+    if (range === "weeks") return Array.from({ length: 12 }, (_, i) => {
+      const end = addDays(today, -7 * (11 - i));
+      const start = addDays(end, -end.getDay());
+      const keys = Array.from({ length: 7 }, (_, j) => dkey(addDays(start, j))).filter((k) => k <= todayKey());
+      return { keys, label: `${start.getMonth() + 1}/${start.getDate()}`, now: i === 11, title: `week of ${prettyDate(start)}` };
+    });
+    if (range === "months") return Array.from({ length: 12 }, (_, i) => {
+      const m = new Date(today.getFullYear(), today.getMonth() - (11 - i), 1);
+      const n = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
+      const keys = Array.from({ length: n }, (_, j) => dkey(new Date(m.getFullYear(), m.getMonth(), j + 1))).filter((k) => k <= todayKey());
+      return { keys, label: MONTHS[m.getMonth()], now: i === 11, title: `${MONTHS[m.getMonth()]} ${m.getFullYear()}` };
+    });
+    const n = Number(range) || 14;
+    return Array.from({ length: n }, (_, i) => {
+      const d = addDays(today, i - n + 1);
+      return { keys: [dkey(d)], label: n <= 14 ? DAY_LETTERS[d.getDay()] : `${d.getMonth() + 1}/${d.getDate()}`, now: i === n - 1, title: prettyDate(d) };
+    });
+  }
+  function barChart(range, metric) {
     const W = 340, H = 150, top = 16, bottom = 22;
-    const days = Array.from({ length: n }, (_, i) => addDays(new Date(), i - n + 1));
+    const bs = buckets(range), n = bs.length;
+    const hours = metric === "hours", cal = metric === "cal", water = metric === "water";
+    const vals = bs.map((b) => {
+      if (hours) return b.keys.reduce((h, k) => h + focusOn(k) / 60, 0);
+      if (cal) { const ks = b.keys.filter((k) => peekFood(k).items.some((x) => x.cal)); return ks.length ? ks.reduce((n, k) => n + calsOn(k), 0) / ks.length : 0; }
+      if (water) { const ks = b.keys.filter((k) => S.food.since && k >= S.food.since); return ks.length ? ks.reduce((n, k) => n + (peekFood(k).water || 0), 0) / ks.length : 0; }
+      const sc = b.keys.filter((k) => k >= S.since).map(dayScore).filter(Boolean);
+      return sc.length ? sc.reduce((a, x) => a + x.score, 0) / sc.length : 0;
+    });
+    const line = cal ? Number(S.food.limit) || 0 : water ? Number(S.food.water) || 8 : 0;
+    const max = hours ? Math.max(1, ...vals) : cal || water ? Math.max(1, line, ...vals) : 1;
     const bw = W / n, ch = H - top - bottom;
-    const gy = top + ch * (1 - S.good / 100);
-    let out = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="daily completion, last ${n} days">`;
+    let out = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${hours ? "hours worked" : "completion"} by ${range === "weeks" ? "week" : range === "months" ? "month" : "day"}">`;
     out += `<path d="M0 ${H - bottom} H${W}" stroke="var(--ink)" stroke-opacity=".35" stroke-width="1.5" fill="none"/>`;
-    out += `<path d="M0 ${gy} H${W}" stroke="var(--ink)" stroke-opacity=".35" stroke-width="1.2" stroke-dasharray="4 4" fill="none"/>`;
-    days.forEach((d, i) => {
-      const k = dkey(d);
-      const s = k >= S.since ? dayScore(k) : null;
-      const p = s ? s.score : 0;
+    if (line) out += `<path d="M0 ${top + ch * (1 - line / max)} H${W}" stroke="var(--ink)" stroke-opacity=".35" stroke-width="1.2" stroke-dasharray="4 4" fill="none"/>`;
+    if (!hours && !cal && !water) out += `<path d="M0 ${top + ch * (1 - S.good / 100)} H${W}" stroke="var(--ink)" stroke-opacity=".35" stroke-width="1.2" stroke-dasharray="4 4" fill="none"/>`;
+    const few = n <= 14;
+    bs.forEach((b, i) => {
+      const v = vals[i], p = v / max;
       const h = p > 0 ? Math.max(p * ch, 3) : 0;
-      const x = i * bw + bw * 0.2, w = bw * 0.6;
-      const y = H - bottom - h;
-      const isT = k === todayKey();
+      const x = i * bw + bw * 0.2, w = bw * 0.6, y = H - bottom - h;
+      const txt = hours ? (v >= 10 ? `${Math.round(v)}h` : `${v.toFixed(1)}h`) : cal ? `${Math.round(v).toLocaleString()} cal` : water ? `${+v.toFixed(1)} cups` : `${Math.round(v * 100)}%`;
       out += h > 0
-        ? `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${Math.min(5, w / 3)}" fill="var(--ink)" opacity="${isT ? 1 : 0.4 + 0.5 * p}"><title>${k}: ${Math.round(p * 100)}%</title></rect>`
+        ? `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${Math.min(5, w / 3)}" fill="var(--ink)" opacity="${b.now ? 1 : 0.4 + 0.5 * Math.min(1, p)}"><title>${b.title}: ${txt}</title></rect>`
         : `<rect x="${x}" y="${H - bottom - 2}" width="${w}" height="2" rx="1" fill="var(--ink)" opacity=".2"/>`;
-      if (n <= 14 || i % 5 === n % 5 || isT) {
-        const lab = n <= 14 ? DAY_LETTERS[d.getDay()] : `${d.getMonth() + 1}/${d.getDate()}`;
-        out += `<text x="${x + w / 2}" y="${H - 5}" text-anchor="middle" font-size="${n > 14 ? 10 : 12}" opacity="${isT ? 1 : 0.55}">${lab}</text>`;
-      }
-      if (p > 0 && n <= 14) out += `<text x="${x + w / 2}" y="${y - 4}" text-anchor="middle" font-size="10.5" opacity=".65">${Math.round(p * 100)}</text>`;
+      const every = range === "weeks" ? 2 : few ? 1 : 5;
+      if ((n - 1 - i) % every === 0) out += `<text x="${x + w / 2}" y="${H - 5}" text-anchor="middle" font-size="${range === "7" ? 12 : 10.5}" opacity="${b.now ? 1 : 0.55}">${b.label}</text>`;
+      if (v > 0 && few) out += `<text x="${x + w / 2}" y="${y - 4}" text-anchor="middle" font-size="10.5" opacity=".65">${hours ? txt : cal ? Math.round(v) : water ? +v.toFixed(1) : Math.round(v * 100)}</text>`;
     });
     return out + "</svg>";
   }
@@ -1776,6 +1940,11 @@
   let heatBy = "all"; // "all", a track id, or "mood"
   // How full a day's square is: the whole day, one track, or that day's mood.
   function heatValue(k) {
+    if (heatBy === "water") {
+      if (!(S.food.since && k >= S.food.since)) return null;
+      const p = waterRatio(k);
+      return { p, label: `${peekFood(k).water || 0} cups` };
+    }
     if (heatBy === "mood") {
       const m = S.journal[k] && S.journal[k].mood;
       return m && moodOf(m) ? { p: 0, mood: m, label: moodOf(m).id } : null;
@@ -1789,32 +1958,60 @@
     const sc = dayScore(k);
     return sc ? { p: sc.score, label: `${Math.round(sc.score * 100)}%` } : null;
   }
-  function heatmap() {
-    const weeks = 17, cell = 16, gap = 3;
+  /** One day's square: background, partial fill from the bottom (or a mood face), and a ring on today. */
+  function heatCell(d, x, y, cell, id, num) {
+    const k = dkey(d);
+    if (d > new Date()) return `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="${cell / 4}" fill="var(--ink)" opacity=".03"/>`;
+    const v = k >= S.since || heatBy === "mood" ? heatValue(k) : null;
+    const fillH = v ? Math.max(v.p > 0 ? 2.5 : 0, v.p * cell) : 0;
+    const r = cell / 4;
+    return `<g><title>${prettyDate(d)}: ${v ? v.label : "nothing"}</title>`
+      + `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="${r}" fill="var(--ink)" opacity="${v ? 0.1 : 0.05}"/>`
+      + (v && v.mood ? `<g transform="translate(${x - 1} ${y - 1}) scale(${(cell + 2) / 24})">${moodFace(v.mood, true)}</g>` : "")
+      + (fillH ? `<clipPath id="hc${id}"><rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="${r}"/></clipPath><rect x="${x}" y="${y + cell - fillH}" width="${cell}" height="${fillH}" fill="var(--btn)" clip-path="url(#hc${id})"/>` : "")
+      + (num ? `<text x="${x + 5}" y="${y + 13}" font-size="11" opacity=".6">${d.getDate()}</text>` : "")
+      + (k === todayKey() ? `<rect x="${x + .75}" y="${y + .75}" width="${cell - 1.5}" height="${cell - 1.5}" rx="${r - .5}" fill="none" stroke="var(--ink)" stroke-width="1.3"/>` : "")
+      + `</g>`;
+  }
+  let heatMonth = 0; // months back from this one, for the month view
+  /** view: "week" | "month" | "4m" | "year" */
+  function heatmap(view) {
     const today = new Date();
+    if (view === "week") {
+      const start = addDays(today, -today.getDay()), cell = 40, gap = 8;
+      let out = `<svg viewBox="0 0 ${7 * (cell + gap)} ${cell + 22}" role="img" aria-label="this week">`;
+      for (let i = 0; i < 7; i++) {
+        const d = addDays(start, i), x = i * (cell + gap);
+        out += heatCell(d, x, 0, cell, `w${i}`, false) + `<text x="${x + cell / 2}" y="${cell + 16}" text-anchor="middle" font-size="12" opacity=".6">${DAY_LETTERS[i]}</text>`;
+      }
+      return out + "</svg>";
+    }
+    if (view === "month") {
+      const m = new Date(today.getFullYear(), today.getMonth() - heatMonth, 1);
+      const days = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
+      const rows = Math.ceil((m.getDay() + days) / 7), cell = 40, gap = 6;
+      let out = `<svg viewBox="0 0 ${7 * (cell + gap)} ${18 + rows * (cell + gap)}" role="img" aria-label="${MONTHS[m.getMonth()]} ${m.getFullYear()}">`;
+      DAY_LETTERS.forEach((l, i) => { out += `<text x="${i * (cell + gap) + cell / 2}" y="11" text-anchor="middle" font-size="11" opacity=".5">${l}</text>`; });
+      for (let i = 0; i < days; i++) {
+        const d = new Date(m.getFullYear(), m.getMonth(), i + 1), slot = m.getDay() + i;
+        out += heatCell(d, (slot % 7) * (cell + gap), 18 + Math.floor(slot / 7) * (cell + gap), cell, `m${i}`, true);
+      }
+      return out + "</svg>";
+    }
+    const weeks = view === "year" ? 53 : 17, cell = 16, gap = 3;
     const start = addDays(today, -((weeks - 1) * 7 + today.getDay()));
-    const W = weeks * (cell + gap), H = 7 * (cell + gap) + 14;
-    let out = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="consistency calendar">`;
+    let out = `<svg viewBox="0 0 ${weeks * (cell + gap)} ${7 * (cell + gap) + 14}" role="img" aria-label="consistency calendar">`;
     let lastMonth = -1;
     for (let c = 0; c < weeks; c++) {
       const colDate = addDays(start, c * 7);
       if (colDate.getMonth() !== lastMonth) {
         lastMonth = colDate.getMonth();
-        out += `<text x="${c * (cell + gap)}" y="10" font-size="10.5" opacity=".55">${MONTHS[lastMonth]}</text>`;
+        out += `<text x="${c * (cell + gap)}" y="10" font-size="${view === "year" ? 13 : 10.5}" opacity=".55">${MONTHS[lastMonth]}</text>`;
       }
       for (let r = 0; r < 7; r++) {
         const d = addDays(start, c * 7 + r);
         if (d > today) continue;
-        const k = dkey(d);
-        const v = k >= S.since || heatBy === "mood" ? heatValue(k) : null;
-        const x = c * (cell + gap), y = 14 + r * (cell + gap);
-        const fillH = v ? Math.max(v.p > 0 ? 2.5 : 0, v.p * cell) : 0;
-        out += `<g><title>${prettyDate(d)}: ${v ? v.label : "nothing"}</title>`
-          + `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="4" fill="var(--ink)" opacity="${v ? 0.1 : 0.05}"/>`
-          + (v && v.mood ? `<g transform="translate(${x - 1} ${y - 1}) scale(${(cell + 2) / 24})">${moodFace(v.mood, true)}</g>` : "")
-          + (fillH ? `<clipPath id="hc${c}_${r}"><rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="4"/></clipPath><rect x="${x}" y="${y + cell - fillH}" width="${cell}" height="${fillH}" fill="var(--btn)" clip-path="url(#hc${c}_${r})"/>` : "")
-          + (k === todayKey() ? `<rect x="${x + .75}" y="${y + .75}" width="${cell - 1.5}" height="${cell - 1.5}" rx="3.5" fill="none" stroke="var(--ink)" stroke-width="1.3"/>` : "")
-          + `</g>`;
+        out += heatCell(d, c * (cell + gap), 14 + r * (cell + gap), cell, `${c}_${r}`, false);
       }
     }
     return out + "</svg>";
@@ -1846,13 +2043,23 @@
         <div class="stat"><b>${(focusMin / 60).toFixed(1)}h</b><span>focused, 7 days</span></div>
         <div class="stat"><b>${avg}%</b><span>avg, 7 days</span></div>
       </div>
-      <div class="h"><span>daily progress <small>dashed line = ${S.good}%</small></span><span class="seg">${[7, 14, 30].map((n) => `<button data-act="range" data-n="${n}" class="${n === statRange ? "on" : ""}">${n}d</button>`).join("")}</span></div>
-      <div class="chart">${barChart(statRange)}</div>
+      <div class="h"><span>${{ hours: "hours worked", cal: "calories a day", water: "cups of water a day" }[S.charts.metric] || "progress"}</span><span class="seg">${[["7", "7d"], ["30", "30d"], ["weeks", "weeks"], ["months", "months"]].map(([v, l]) => `<button data-act="chart" data-k="range" data-v="${v}" class="${S.charts.range === v ? "on" : ""}">${l}</button>`).join("")}</span></div>
+      <div class="chartbar"><small>${S.charts.metric === "hours" ? "" : S.charts.metric === "cal" ? (S.food.limit ? `dashed line = your ${Number(S.food.limit).toLocaleString()} limit` : "") : S.charts.metric === "water" ? `dashed line = ${S.food.water} cups` : `dashed line = ${S.good}%`}</small><span class="seg">${[["pct", "% done"], ["hours", "hours"], ...(foodUsed() ? [["cal", "calories"], ["water", "water"]] : [])].map(([v, l]) => `<button data-act="chart" data-k="metric" data-v="${v}" class="${S.charts.metric === v ? "on" : ""}">${l}</button>`).join("")}</span></div>
+      <div class="chart">${barChart(S.charts.range, S.charts.metric)}</div>
       <div class="h"><span>last 7 days by track</span><small>${steps} subtasks · ${todos} to-dos done</small></div>
-      <div class="wk">${per}</div>
+      <div class="wk">${per}${(() => {
+        if (!foodUsed()) return "";
+        const f = foodStats(week);
+        let out = "";
+        if (f.avgWater !== null) out += `<span>water</span><span class="n">${f.avgWater} / ${f.waterGoal} cups a day</span><div class="tbar"><i style="width:${Math.min(100, (f.avgWater / f.waterGoal) * 100)}%;background:var(--btn)"></i></div>`;
+        if (f.days) out += `<span>food</span><span class="n">${f.avgCal.toLocaleString()} cal a day${f.limit ? ` · ${f.underLimit}/${f.days} days in your limit` : ""}</span><div class="tbar"><i style="width:${f.limit ? Math.min(100, (f.avgCal / f.limit) * 100) : 0}%;background:var(--btn)"></i></div>`;
+        return out;
+      })()}</div>
       <div class="h"><span>consistency</span><small>best streak ${best}</small></div>
-      <div class="heatpills">${[["all", "everything"], ...S.tracks.map((t) => [t.id, t.name]), ["mood", "mood"]].map(([id, l]) => `<button class="upill ${heatBy === id ? "on" : ""}" data-act="heat" data-h="${esc(id)}">${esc(l)}</button>`).join("")}</div>
-      <div class="chart">${heatmap()}</div>
+      <div class="seg mini">${[["week", "week"], ["month", "month"], ["4m", "4 months"], ["year", "year"]].map(([v, l]) => `<button data-act="chart" data-k="heat" data-v="${v}" class="${S.charts.heat === v ? "on" : ""}">${l}</button>`).join("")}</div>
+      ${S.charts.heat === "month" ? (() => { const m = new Date(new Date().getFullYear(), new Date().getMonth() - heatMonth, 1); return `<div class="monthnav"><button class="arrow" data-act="heat-month" data-n="1" aria-label="previous month">${I.left}</button><b>${MONTHS[m.getMonth()]} ${m.getFullYear()}</b><button class="arrow" data-act="heat-month" data-n="-1" aria-label="next month" ${heatMonth ? "" : "disabled"}>${I.right}</button></div>`; })() : ""}
+      <div class="heatpills">${[["all", "everything"], ...S.tracks.map((t) => [t.id, t.name]), ...(foodUsed() ? [["water", "water"]] : []), ["mood", "mood"]].map(([id, l]) => `<button class="upill ${heatBy === id ? "on" : ""}" data-act="heat" data-h="${esc(id)}">${esc(l)}</button>`).join("")}</div>
+      <div class="chart">${heatmap(S.charts.heat)}</div>
       <div class="legend">${heatBy === "mood"
         ? MOODS.map((m) => `<span class="lgface" title="${m.id}">${moodFace(m.id)}</span>`).join("")
         : `none ${[0.25, 0.5, 0.75, 1].map((f) => `<i class="lg"><b style="height:${f * 100}%"></b></i>`).join("")} all done`}</div>`;
@@ -1884,6 +2091,9 @@
         </div>
         <input class="field small" data-prof="motto" value="${esc(S.profile.motto)}" placeholder="a little note to yourself" maxlength="80">
         <label class="pref">focus goal <input class="numin" data-prof="focusGoal" type="number" min="0" max="16" step="0.5" value="${goal}"> hours a day</label>
+        <label class="pref">city <input class="field" data-prof="city" value="${esc(S.profile.city || "")}" placeholder="for finding restaurant calories" maxlength="40"></label>
+        <label class="pref">calorie limit <input class="numin" data-foodset="limit" type="number" min="0" max="10000" step="50" value="${S.food.limit || ""}" placeholder="none"> a day</label>
+        <label class="pref">water goal <input class="numin" data-foodset="water" type="number" min="1" max="16" value="${S.food.water}"> cups${mac ? ", with reminders" : ""}</label>
         ${goal ? `<div class="goalbar"><i style="width:${Math.min(100, (focusToday / 60 / goal) * 100)}%"></i></div><span class="status">${(focusToday / 60).toFixed(1)} of ${goal}h focused today</span>` : ""}
       </div>
 
@@ -1918,7 +2128,7 @@
 
       <div class="panelbox">
         <span class="t">today page</span>
-        <div class="btns">${tog("todos", S.show.todos, "show misc")}</div>
+        <div class="btns">${tog("todos", S.show.todos, "show misc")}${tog("food", S.show.food, "show food & water")}</div>
       </div>
     </div>`;
   }
@@ -2153,8 +2363,19 @@
       case "day-prev": viewDay = shiftKey(viewDay, -1); open = null; break;
       case "day-next": viewDay = shiftKey(viewDay, 1); open = null; break;
       case "day-today": viewDay = todayKey(); open = null; break;
-      case "range": statRange = Number(b.dataset.n); break;
+      case "chart": S.charts[b.dataset.k] = b.dataset.v; if (b.dataset.k === "heat") heatMonth = 0; break;
+      case "heat-month": heatMonth = Math.max(0, heatMonth + Number(b.dataset.n)); break;
       case "pomo-mode": S.pomo.on = b.dataset.v === "1"; if (S.running) { if (S.pomo.on) S.running.dur = S.pomo.focus * 60e3; else delete S.running.dur; } break;
+      case "water": {
+        const d = foodDay(todayKey()), n = Number(b.dataset.n);
+        const next = d.water === n ? n - 1 : n;
+        if (next > d.water) { d.lastDrink = Date.now(); if (!S.food.since) S.food.since = todayKey(); }
+        d.water = next;
+        if (next === (Number(S.food.water) || 8)) toast("water goal done!");
+        break;
+      }
+      case "food-open": foodOpen = !foodOpen; break;
+      case "food-del": { const d = foodDay(todayKey()); d.items = d.items.filter((x) => x.id !== b.dataset.fid); break; }
       case "toggle": {
         const key = b.dataset.k;
         if (key === "nudgeOn") S.nudge.on = !S.nudge.on;
@@ -2379,11 +2600,34 @@
       }
       case "school-off": {
         const which = b.dataset.s, body = { op: "connect" };
-        if (which === "gradescope") { body.gsEmail = ""; if (S.gsMac) { S.gsMac = false; mac && mac.postMessage({ gsLogout: true }); save(); } } else body[which] = "";
+        if (which === "infinite campus") { S.icOk = false; S.icInfo = ""; if (mac) mac.postMessage({ icLogout: true }); save(); render(); return; }
+        if (which === "google classroom") body.classroom = "";
+        else if (which === "gradescope") { body.gsEmail = ""; if (S.gsMac) { S.gsMac = false; mac && mac.postMessage({ gsLogout: true }); save(); } } else body[which] = "";
         schoolCall(body).then(() => render()).catch((e) => toast(e.message));
         return;
       }
       case "school-sync": schoolSync(); return;
+      case "gc-connect": {
+        // a plain browser tab opened right away (popup blockers), pointed at Google once the link is ready
+        const tab = mac ? null : window.open("about:blank", "_blank");
+        schoolCall({ op: "gc-start" }).then((j) => {
+          if (mac) mac.postMessage({ openURL: j.url });
+          else if (tab) tab.location = j.url;
+          else location.href = j.url;
+          render();
+        }).catch((e) => { if (tab) tab.close(); toast(e.message); });
+        return;
+      }
+      case "gc-check": gcCheck(true); return;
+      case "ic-login": {
+        const f = document.querySelector('[data-ic="url"]');
+        let link = (f && f.value.trim()) || S.icUrl || "";
+        if (link && !/^https?:\/\//i.test(link)) link = `https://${link}`;
+        if (!/^https:\/\/[^/\s]+\.[^/\s]+/i.test(link)) { toast("paste the link you use to sign in to Infinite Campus"); return; }
+        S.icUrl = link.replace(/^http:/i, "https:"); save();
+        mac.postMessage({ icLogin: S.icUrl });
+        return;
+      }
       case "gs-login": mac.postMessage({ gsLogin: true }); return;
       case "gs-pw": gsPw = true; break;
       case "wrap-open": wrapOpen = true; window.scrollTo({ top: 0, behavior: "smooth" }); break;
@@ -2449,6 +2693,10 @@
       text.split(/[,\n]+/).map((x) => x.trim()).filter(Boolean).reverse().forEach((company) => {
         if (!S.jobs.some((j) => j.company.toLowerCase() === company.toLowerCase())) S.jobs.unshift({ id: uid(), company, stage: "applied", added: Date.now(), updated: Date.now() });
       });
+    } else if (el.dataset.add === "food") {
+      el.value = "";
+      addFood(text);
+      return;
     } else if (el.dataset.add === "ex") {
       const t = S.tracks.find((x) => x.id === el.dataset.id);
       if (t) examsOf(t).push({ id: uid(), name: text, doneOn: null, score: "" });
@@ -2475,6 +2723,7 @@
 
   document.addEventListener("change", (e) => {
     const el = e.target;
+    if (el.dataset && (el.dataset.foodset || el.dataset.food)) { render(); return; }
     if (el.dataset && el.dataset.book) {
       const f = el.dataset.book;
       if (f === "title") S.book.title = el.value.trim();
@@ -2556,6 +2805,16 @@
       else if (f === "focusGoal") S.profile.focusGoal = Math.max(0, Math.min(16, Number(el.value) || 0));
       else S.profile[f] = el.value;
       save(); renderHeader(); return;
+    }
+    if (el.dataset.foodset) {
+      const f = el.dataset.foodset;
+      S.food[f] = f === "limit" ? Math.max(0, Math.min(10000, Math.round(Number(el.value) || 0))) : Math.max(1, Math.min(16, Math.round(Number(el.value) || 8)));
+      save(); return; // redrawn on change (leaving the box), so typing isn't interrupted
+    }
+    if (el.dataset.food === "cal") {
+      const x = peekFood(todayKey()).items.find((y) => y.id === el.dataset.fid);
+      if (x) { x.cal = el.value === "" ? null : Math.max(0, Math.round(Number(el.value) || 0)); save(); }
+      return;
     }
     if (el.dataset.nudge) { S.nudge.time = el.value || "17:00"; save(); macSync(); return; }
     if (el.dataset.pomo) {

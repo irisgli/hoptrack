@@ -5,6 +5,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { get, put } from "@vercel/blob";
 import Anthropic from "@anthropic-ai/sdk";
+import { classroom, claim, configured as gcReady, startLink } from "./_google.js";
 
 const KEY_RE = /^[A-Za-z0-9_-]{32,80}$/;
 const CANVAS_HOST = /(^|\.)instructure\.com$|^bcourses\.berkeley\.edu$/i;
@@ -279,7 +280,7 @@ async function readBody(req) {
   for await (const chunk of req) { raw += chunk; if (raw.length > 100000) throw new Error("too big"); }
   return JSON.parse(raw || "{}");
 }
-const status = (s) => ({ canvas: !!s.canvas, ed: !!s.ed, gradescope: s.gsEmail ? s.gsEmail.replace(/^(.).*(@.*)$/, "$1…$2") : "" });
+const status = (s) => ({ canvas: !!s.canvas, ed: !!s.ed, gradescope: s.gsEmail ? s.gsEmail.replace(/^(.).*(@.*)$/, "$1…$2") : "", classroom: !!s.gc, classroomReady: gcReady(), classroomWaiting: !!s.gcNonce });
 
 export default async function handler(req, res) {
   if (req.method !== "POST") return send(res, 405, { error: "use POST" });
@@ -294,10 +295,24 @@ export default async function handler(req, res) {
   const isOwner = !owners.length || owners.includes(hash);
   const s = await loadSecrets(path, key);
 
+  // a Google Classroom sign-in that finished in the browser gets picked up here
+  if (s.gcNonce) {
+    const got = await claim(s.gcNonce, hash).catch(() => null);
+    if (got) { if (got !== "expired") s.gc = got; delete s.gcNonce; await saveSecrets(path, key, s); }
+  }
+  if (body.op === "gc-start") {
+    if (!gcReady()) return send(res, 503, { error: "Google Classroom isn't set up on this site yet", connected: status(s) });
+    const { url, nonce } = await startLink(req.headers.host, hash);
+    s.gcNonce = nonce;
+    await saveSecrets(path, key, s);
+    return send(res, 200, { url, connected: status(s) });
+  }
+
   if (body.op === "connect") {
     // check each new connection works before keeping it
     try {
       if (typeof body.canvas === "string") { if (body.canvas) await canvas(body.canvas); s.canvas = body.canvas || undefined; }
+      if (body.classroom === "") { delete s.gc; delete s.gcNonce; }
       if (typeof body.ed === "string") { if (body.ed) await ed(body.ed.trim()); s.ed = body.ed.trim() || undefined; }
       if (typeof body.gsEmail === "string") {
         if (body.gsEmail) { await gradescope(body.gsEmail.trim(), String(body.gsPassword || "")); s.gsEmail = body.gsEmail.trim(); s.gsPassword = String(body.gsPassword || ""); }
@@ -319,6 +334,7 @@ export default async function handler(req, res) {
     s.ed && ed(s.ed).then((x) => { items.push(...x.items); news = x.news; }).catch((e) => { errors.ed = e.message; }),
     Array.isArray(body.courses) && exams(body.courses, isOwner).then((x) => { examList = x; }).catch((e) => { errors.exams = e.message; }),
     s.gsEmail && gradescope(s.gsEmail, s.gsPassword).then((x) => items.push(...x)).catch((e) => { errors.gradescope = e.message; }),
+    s.gc && classroom(s.gc).then((x) => items.push(...x)).catch((e) => { errors.classroom = e.message; }),
   ]);
   return send(res, 200, { items, events, exams: examList, news, errors, connected: status(s) });
 }

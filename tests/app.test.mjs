@@ -22,6 +22,7 @@ const track = (id, name, unit, target, match = "") => ({ id, name, unit, target,
 function seedState(extra = {}) {
   return {
     v: 6, name: "test", theme: "paper", updatedAt: NOW.getTime(), since: "2026-11-01", schoolOn: true,
+    lc: { topic: "hashing", probs: [], seeded: false }, // an existing account from before blank starts: gets the Crusoe bank
     tracks: [
       track("cs188", "cs 188", "min", 60, "CS 188, COMPSCI 188"),
       track("cs187", "cs 187", "min", 60, "CS 187, COMPSCI 187"),
@@ -94,6 +95,7 @@ async function open({ state = seedState(), at = NOW, api = {}, mac = false, dial
     if (url.includes("/api/sync")) return json(body.op === "pull" ? { state: null } : { ok: true });
     if (url.includes("/api/school")) {
       const s = api.school || {};
+      if (s.handle) { const r = s.handle(body); if (r) return json(r); }
       if (body.op === "status") return json({ connected: { canvas: true, ed: true, gradescope: "" } });
       return json({ items: s.items || SCHOOL_ITEMS, events: s.events || [], exams: s.exams || EXAMS, news: s.news || [], errors: {}, connected: { canvas: true, ed: true, gradescope: "" } });
     }
@@ -103,13 +105,13 @@ async function open({ state = seedState(), at = NOW, api = {}, mac = false, dial
   });
   await page.addInitScript(([key, s]) => {
     if (!localStorage.getItem("hoptrack.seeded")) {
-      localStorage.setItem("hoptrack.v1", JSON.stringify(s));
+      if (s) localStorage.setItem("hoptrack.v1", JSON.stringify(s));
       localStorage.setItem("hoptrack.sync", JSON.stringify({ key: "test_key_test_key_test_key_test_key_0001", etag: null }));
       localStorage.setItem("hoptrack.seeded", "1");
     }
   }, ["x", state]);
   await page.goto(base);
-  await page.waitForSelector("#view .row");
+  await page.waitForSelector(state ? "#view .row" : "#view .empty");
   const h = {
     page, errors, calls, context, dialogsSeen, macMessages,
     state: () => page.evaluate(() => JSON.parse(localStorage.getItem("hoptrack.v1"))),
@@ -690,7 +692,7 @@ test("leetcode redo queue: answers come back in 2 days, ready after two solo day
   await a.page.click('[data-act="lc-log"][data-pid="p2"][data-how="solo"]');
   assert.match(await a.text('[data-act="lc-pick"][data-pid="p2"]'), /ready/);
   // the hashing topic lists untouched Top Interview 150 problems too, and counts readiness
-  assert.match(await a.text('[data-act="lc-topic"][data-k="hashing"]'), /1\/10/);
+  assert.match(await a.text('[data-act="lc-topic"][data-k="hashing"]'), /1\/9/);
   assert.ok(await a.page.locator('[data-act="lc-pick"][data-pid="ti:ransom-note"]').count());
   await a.page.click('[data-act="lc-pick"][data-pid="ti:ransom-note"]');
   await a.page.click('[data-act="lc-log"][data-pid="ti:ransom-note"][data-how="hints"]');
@@ -780,6 +782,167 @@ test("study music: spotify player opens, takes your playlist, and survives re-re
   await a.page.click('[data-tab="today"]');
   assert.equal(await a.page.$eval("#music iframe", (f) => f.dataset.keep), "1");
   assert.equal((await a.state()).music.url, "https://open.spotify.com/playlist/0vvXsWCC9xrXsKd4FyS8kM?si=abc");
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("a new person starts blank: no name, no tracks, no Crusoe bank", async () => {
+  const a = await open({ state: null });
+  assert.match(await a.text("#view .empty"), /add your first daily/);
+  await a.page.click('[data-act="newdaily"]');
+  assert.equal(await a.page.locator("#view .row").count(), 1);
+  const s = await a.state();
+  assert.deepEqual([s.name, s.tracks.length, s.lc.probs.length, s.profile.school], ["", 1, 0, ""]);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("progress charts: pick days, weeks or months, % or hours, and a week/month/year calendar", async () => {
+  const st = seedState({ log: { "2026-11-28": { cs188: 90 }, "2026-11-20": { cs188: 30 }, "2026-10-05": { cs188: 120 } } });
+  const a = await open({ state: st });
+  await a.page.click('[data-tab="stats"]');
+  const bars = () => a.page.$$eval(".chart svg", (s) => s[0].querySelectorAll("rect[rx]").length);
+  assert.equal(await bars(), 7);
+  await a.page.click('[data-act="chart"][data-k="range"][data-v="weeks"]');
+  assert.equal(await bars(), 12);
+  await a.page.click('[data-act="chart"][data-k="range"][data-v="months"]');
+  await a.page.click('[data-act="chart"][data-k="metric"][data-v="hours"]');
+  const titles = await a.page.$$eval(".chart svg:first-of-type title", (t) => t.map((x) => x.textContent));
+  assert.ok(titles.includes("nov 2026: 2.0h"), titles.join(" | "));
+  assert.ok(titles.includes("oct 2026: 2.0h"));
+  await a.page.click('[data-act="chart"][data-k="heat"][data-v="month"]');
+  assert.match(await a.text(".monthnav"), /nov 2026/);
+  await a.page.click('[data-act="heat-month"][data-n="1"]');
+  assert.match(await a.text(".monthnav"), /oct 2026/);
+  await a.page.click('[data-act="chart"][data-k="heat"][data-v="week"]');
+  assert.equal(await a.page.locator(".monthnav").count(), 0);
+  const s = await a.state();
+  assert.deepEqual(s.charts, { range: "months", metric: "hours", heat: "week" });
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("food & water: bunny looks up calories, cups fill, limit bar, and a water reminder on the mac", async () => {
+  let asked;
+  const a = await open({ mac: true, api: { chat: (b) => {
+    if (b.mode !== "food") return { reply: "ok", actions: [] };
+    asked = b.context.text;
+    return { items: [{ name: "mezzo chicken salad", calories: 640, source: "mezzo menu" }, { name: "lemonade", calories: 120, source: "typical portion" }] };
+  } } });
+  // a single line below misc until tapped
+  const order = await a.page.$$eval("#view .sec-h, #view .foodline", (els) => els.map((e) => e.className.includes("foodline") ? "food" : e.textContent.trim().split(" ")[0]));
+  assert.ok(order.indexOf("food") > order.indexOf("misc"), order.join(","));
+  assert.equal(await a.page.locator('[data-add="food"]').count(), 0);
+  await a.page.click('.foodline');
+  await a.page.fill('[data-add="food"]', "a salad from mezzo and a lemonade");
+  await a.page.press('[data-add="food"]', "Enter");
+  await a.page.waitForSelector(".fooditem .fcal");
+  assert.equal(asked, "a salad from mezzo and a lemonade");
+  assert.match(await a.text(".box.food"), /mezzo chicken salad.*mezzo menu/);
+  assert.match(await a.text(".sec-h:has(+ .box.food)"), /760 cal/);
+  await a.page.fill('.fcal >> nth=1', "200");
+  await a.page.press('.fcal >> nth=1', "Tab");
+  assert.match(await a.text(".sec-h:has(+ .box.food)"), /840 cal/);
+  await a.page.click('[data-act="water"][data-n="3"]');
+  assert.match(await a.text(".water"), /3\/8 cups/);
+  const s = await a.state();
+  assert.equal(s.food.days["2026-11-28"].water, 3);
+  const water = a.macMessages.filter((m) => m.schedule && m.schedule.id === "water").pop();
+  assert.ok(water && /3\/8 cups/.test(water.schedule.body));
+  await a.page.click('[data-tab="me"]');
+  // typed one key at a time, like a person: the box keeps focus the whole way
+  await a.page.click('[data-foodset="limit"]');
+  await a.page.keyboard.type("1800", { delay: 20 });
+  assert.equal(await a.page.$eval('[data-foodset="limit"]', (e) => [e.value, document.activeElement === e].join()), "1800,true");
+  await a.page.keyboard.press("Tab");
+  assert.equal((await a.state()).food.limit, 1800);
+  await a.page.click('[data-tab="today"]');
+  if (await a.page.locator(".foodline").count()) assert.match(await a.text(".foodline"), /840 \/ 1,800 cal.*3\/8/);
+  else assert.match(await a.text(".sec-h:has(+ .box.food)"), /840 \/ 1,800 cal/);
+  assert.equal(await a.page.locator(".calbar").count(), 1);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("google classroom: connect opens Google in the browser, then assignments come in", async () => {
+  let linked = false, started = false;
+  const conn = () => ({ canvas: false, ed: false, gradescope: "", classroom: linked, classroomReady: true, classroomWaiting: started && !linked });
+  const a = await open({ mac: true, state: seedState({ schoolOn: false }), api: { school: { handle: (b) => {
+    if (b.op === "gc-start") { started = true; return { url: "https://accounts.google.com/o/oauth2/v2/auth?x=1", connected: conn() }; }
+    if (b.op === "status") return { connected: conn() };
+    if (b.op === "pull") return { items: linked ? [{ src: "classroom", id: "gc-1", title: "Lab: enzymes", course: "AP Biology", due: PT("2026-12-01"), url: "https://classroom.google.com/x", done: false }] : [], events: [], exams: [], news: [], errors: {}, connected: conn() };
+    return null;
+  } } } });
+  await a.page.click('[data-tab="me"]');
+  await a.page.click('[data-act="gc-connect"]');
+  await a.page.waitForTimeout(150);
+  assert.ok(a.macMessages.some((m) => m.openURL === "https://accounts.google.com/o/oauth2/v2/auth?x=1"));
+  assert.match(await a.text(".panelbox.school"), /finish signing in to Google/);
+  linked = true;
+  await a.page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await a.page.waitForTimeout(400);
+  const s = await a.state();
+  const all = Object.values(s.plan).flatMap((p) => p.tasks || []);
+  assert.ok(all.some((x) => x.text === "Lab: enzymes"), JSON.stringify(all));
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("infinite campus: sign in through the mac app, assignments become to-dos, turned in and graded check off", async () => {
+  const a = await open({ mac: true, state: seedState({ schoolOn: false }) });
+  await a.page.click('[data-tab="me"]');
+  await a.page.fill('[data-ic="url"]', "district.infinitecampus.org/campus/portal/students/district.jsp");
+  await a.page.click('[data-act="ic-login"]');
+  await a.page.waitForTimeout(100);
+  assert.ok(a.macMessages.some((m) => m.icLogin === "https://district.infinitecampus.org/campus/portal/students/district.jsp"));
+  await a.page.evaluate(() => window.hopIcSignedIn(true));
+  await a.page.waitForTimeout(100);
+  assert.ok(a.macMessages.some((m) => m.icFetch === true));
+  await a.page.evaluate(() => window.hopIcData({ ok: true, host: "district.infinitecampus.org", items: [
+    { assignmentName: "Chapter 5 essay", courseName: "English 10", dueDate: "2026-12-02T23:59:00", objectSectionID: 11, objectID: 1 },
+    { assignmentName: "Unit 3 test corrections", courseName: "Algebra 2", dueDate: "2026-11-30", objectSectionID: 12, objectID: 2, scorePoints: "18" },
+    { assignmentName: "Lab report", courseName: "Chemistry", dueDate: "2026-11-25T08:00:00", objectSectionID: 13, objectID: 3, missing: true },
+    { assignmentName: "Old worksheet", courseName: "Chemistry", dueDate: "2026-10-01T08:00:00", objectSectionID: 13, objectID: 4 },
+    { assignmentName: "Far away project", courseName: "History", dueDate: "2027-03-01", objectSectionID: 14, objectID: 5 },
+  ] }));
+  await a.page.waitForTimeout(150);
+  const s = await a.state();
+  const all = Object.values(s.plan).flatMap((p) => p.tasks || []);
+  const names = all.map((x) => x.text);
+  assert.ok(names.includes("Chapter 5 essay"), names.join(" | "));
+  assert.ok(names.includes("Lab report"), "missing work from last week still shows");
+  assert.ok(!names.includes("Old worksheet") && !names.includes("Far away project"));
+  const graded = all.find((x) => x.text === "Unit 3 test corrections");
+  assert.ok(!graded || graded.done, "graded work counts as done");
+  assert.match(await a.text(".panelbox.school"), /infinite campus: 5 assignments/);
+  // signed out later: the app says so and asks to sign in again
+  await a.page.evaluate(() => window.hopIcData({ ok: false, signedOut: true }));
+  assert.equal((await a.state()).icOk, false);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("food & water count in progress: water is part of the day, charts and bunny see calories and water", async () => {
+  const days = { "2026-11-27": { water: 8, lastDrink: 0, items: [{ id: "a", name: "burrito", cal: 900 }] }, "2026-11-28": { water: 4, lastDrink: 0, items: [{ id: "b", name: "mezzo chef salad", cal: 800 }] } };
+  const st = seedState({ tracks: [track("cs188", "cs 188", "min", 60)], log: { "2026-11-28": { cs188: 60 }, "2026-11-27": { cs188: 60 } },
+    food: { limit: 1800, water: 8, days, since: "2026-11-27" } });
+  let sent;
+  const a = await open({ state: st, at: new Date("2026-11-28T19:00:00-08:00"), api: { chat: (b) => { sent = b; return { note: "ok" }; } } });
+  // cs 188 done (1) + water 4/8 (0.5) = 75%
+  assert.equal(await a.text("#big"), "75%");
+  await a.page.click('[data-tab="stats"]');
+  await a.page.click('[data-act="chart"][data-k="metric"][data-v="cal"]');
+  const titles = await a.page.$$eval(".chart svg:first-of-type title", (t) => t.map((x) => x.textContent));
+  assert.ok(titles.some((t) => /800 cal/.test(t)) && titles.some((t) => /900 cal/.test(t)), titles.join(" | "));
+  assert.match(await a.text(".wk"), /water\s*6 \/ 8 cups a day/);
+  assert.match(await a.text(".wk"), /food\s*850 cal a day · 2\/2 days in your limit/);
+  assert.ok(await a.page.locator('[data-act="heat"][data-h="water"]').count());
+  await a.page.click('[data-tab="today"]');
+  await a.page.click('[data-act="wrap-open"]');
+  await a.page.waitForSelector(".post.wrap .rnote");
+  assert.deepEqual(sent.context.food.meals, ["mezzo chef salad (800)"]);
+  assert.equal(sent.context.food.last_7_days.avg_water_cups, 8); // only days since water tracking started count
+  assert.equal(sent.context.recent_days[0].water_cups, 8);
   assert.deepEqual(a.errors, []);
   await a.close();
 });

@@ -911,3 +911,37 @@ body.mini .music { position: absolute; width: 1px; height: 1px; overflow: hidden
 .lcrow.picking { flex-wrap: wrap; }
 .lcrow.picking .lcpick { flex-basis: 100%; justify-content: flex-start; padding: 4px 0 2px 4px; }
 .exams .sec-h { gap: 10px; flex-wrap: wrap; }
+.seg.mini { display: flex; width: fit-content; margin: -2px 2px 4px auto; }
+.seg.mini button { font-size: 13px; }
+.h .seg { flex-wrap: wrap; justify-content: flex-end; }
+.monthnav { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 2px 0 6px; }
+.monthnav b { font-weight: 600; min-width: 110px; text-align: center; }
+.monthnav .arrow[disabled] { opacity: .25; pointer-events: none; }
+
+/* food & water */
+.box.food { display: flex; flex-direction: column; gap: 8px; }
+.calbar { height: 6px; border-radius: 999px; background: var(--wash-2); overflow: hidden; }
+.calbar i { display: block; height: 100%; background: var(--btn); border-radius: 999px; }
+.calbar.over i { background: color-mix(in srgb, var(--blush) 90%, var(--btn)); }
+.water { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.water small { margin-left: 6px; opacity: .6; font-size: 13px; }
+.cup { width: 26px; height: 28px; padding: 2px; border-radius: 8px; }
+.cup svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; opacity: .45; }
+.cup svg .w { fill: transparent; stroke: none; }
+.cup.on svg { opacity: 1; }
+.cup.on svg .w { fill: var(--btn); }
+.fooditem .txt { display: flex; flex-direction: column; }
+.fnote { font-style: normal; font-size: 12px; opacity: .5; }
+.fcal { width: 64px; text-align: right; }
+.foodline { display: flex; align-items: center; gap: 8px; width: 100%; margin: 10px 0 4px; padding: 8px 14px; border-radius: 16px; background: var(--wash); font-size: 16px; text-align: left; }
+.foodline .fl-t { font-weight: 700; flex: 1; }
+.foodline .fl-v { opacity: .75; font-size: 15px; }
+.foodline .fl-cup { width: 16px; height: 18px; display: inline-flex; }
+.foodline .fl-cup svg, .cupmini svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.8; opacity: .7; }
+.foodline .fl-cup svg .w { fill: var(--btn); stroke: none; }
+.foodline > svg:last-child, .fl-close svg { width: 12px; height: 12px; opacity: .5; }
+.fl-close { font: inherit; font-weight: inherit; display: inline-flex; align-items: center; gap: 6px; }
+.fl-close svg { transform: rotate(90deg); }
+.chartbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: -2px 2px 4px; }
+.chartbar small { opacity: .6; font-size: 13px; }
+.chartbar .seg button { font-size: 13px; }

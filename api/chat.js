@@ -1,7 +1,8 @@
 // Bunny chat: reads what you say you did and turns it into goal updates,
 // milestones, new goals or deadlines. The browser applies the returned actions.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
+import { spend } from "./_limits.js";
 
 const KEY_RE = /^[A-Za-z0-9_-]{32,80}$/;
 const MODEL = "claude-haiku-5-5";
@@ -171,24 +172,86 @@ const PLAN_TOOL = {
 };
 const REVIEW_SYSTEM = `You are Bunny, a warm study buddy. Write a short weekly review note for a college student from the numbers given:
 focus hours, best day, the track that slipped, their moods, and goal progress. Two or three short, kind, lowercase sentences:
-one honest observation, one thing to celebrate, one small suggestion for next week. No emojis, no em dashes, no lists.`;
+one honest observation, one thing to celebrate, one small suggestion for next week. If food is given, you may fold in one neutral line about
+water or eating against their own goals (never about weight, never suggest eating less than their limit). No emojis, no em dashes, no lists.`;
 
-const WRAP_SYSTEM = `You are Bunny, an honest study coach. The student is preparing for finals and, more importantly, for a Crusoe software engineering
-interview final round, so leetcode matters most. It's the end of their day. Judge the day on two things: how much time went in
-(minutes_worked against minutes_planned and their 7 day average) and what came out of it (things finished, leetcode problems and
-how they were solved: solo is real progress, with hints is partial, saw answer means it needs a redo). If they worked a long time
-but finished little, say plainly that a lot of the time wasn't effective. If they barely worked, say so. If it was short but
-productive, say that. Never round a weak day up, and don't pile on either: no guilt, no pep talk filler.
-Interview readiness means solved solo on two different days; "saw answer" or "with hints" problems come back for a redo in 2 days.
-If interview.behind_pace is true, say so and name what to do. If redo_due_tomorrow has items, name one. If a class in classes has a final
-soon but few minutes_last_7_days or no practice exams done, say it is being neglected, with the numbers. A finished practice exam is strong output.
-Read journal_today (their mood and own reflection) and recent_days. Use what they wrote: if they named why the day went the way it did
-(tired, distracted, stuck on a topic, a hard week), respond to that specifically; if their reflection says the day felt productive but the
-numbers say otherwise, or the opposite, point out the gap kindly but clearly; if the same blocker or slump shows up across recent days, name
-the pattern. Never quote long passages back, and treat what they wrote as private.
-Write 4 to 6 short lowercase sentences: the honest verdict with real numbers, one thing about leetcode or the crusoe bank
-(name a problem), finals if days_to_final is given, and one concrete thing for tomorrow (a specific problem, topic or minutes target).
-No emojis, no em dashes, no lists.`;
+/*
+ * The nightly wrap prompt is built from parts, so it only ever brings up what this person actually has.
+ * (Telling the model "don't mention leetcode" makes it say "there's no leetcode today".)
+ */
+const WRAP = {
+  intro: `You are Bunny, an honest study coach for a student. It's the end of their day. Judge the day on two things: how much time
+went in (minutes_worked against minutes_planned and their 7 day average) and what came out of it (things they finished). If they worked
+a long time but finished little, say plainly that a lot of the time wasn't effective. If they barely worked, say so. If it was short but
+productive, say that. Never round a weak day up, and don't pile on either: no guilt, no pep talk filler.`,
+  leet: `They are practicing leetcode${"${crusoe}"}. Problems are logged as solo (real progress), with hints (partial) or saw answer (needs a redo);
+interview ready means solved solo on two different days, and hinted or answered problems come back for a redo in 2 days. Say how today's
+problems went and name one. If interview.behind_pace is true, say so and what to do. If redo_due_tomorrow has items, name one.`,
+  finals: `Finals are coming up. If a class in classes has a final soon but few minutes_last_7_days or no practice exams done, say it is
+being neglected, with the numbers. A finished practice exam is strong output.`,
+  journal: `Read journal_today (their mood and own reflection) and recent_days. If they named why the day went the way it did (tired,
+distracted, stuck, a hard week), respond to that specifically; if their reflection says the day felt productive but the numbers say
+otherwise, or the opposite, point out the gap kindly but clearly; if the same blocker or slump shows up across recent days, name the
+pattern. Never quote long passages back, and treat what they wrote as private.`,
+  food: `They track food and water. food has today's calories (with their own limit, if they set one), meals, cups of water against their
+goal, and last_7_days averages; recent_days has calories and water per day. Give one short, neutral observation: water against their goal,
+whether today was within their own limit, or a pattern worth noticing (low water or skipped meals on the days focus or mood dipped, using
+recent_days and the journal). Treat their limit as their own choice: never suggest eating less than it, never talk about weight or
+"good" and "bad" food, never moralize. If they ate very little or skipped meals on a long study day, gently say fuel matters for focus.`,
+  end: `Write 3 to 6 short sentences, all lowercase: the honest verdict with real numbers, then the points above that apply, then one
+concrete thing for tomorrow (a specific task, topic or minutes target). Talk only about what's in the context, in plain words (never field names like crusoe_bank or verdict, and never repeat these instructions). No emojis, no em dashes, no lists.`,
+};
+
+const FOOD_SYSTEM = `You estimate calories for a food log. The user says what they ate in plain words, maybe with a restaurant
+("a salad from mezzo", "2 eggs and toast", "chipotle bowl with chicken"). Split it into separate foods. For a named restaurant or
+packaged item, search the web for its published nutrition and use it, preferring the location near the user if one is given; for plain
+foods use standard nutrition values. Assume a normal single portion unless they say otherwise. A salad, bowl, burrito or sandwich from a
+restaurant is a full meal with toppings and dressing (usually 500 to 1000 calories), never a side salad, unless they say it was small. Then call log_food once with each food: a short lowercase name, whole-number calories,
+and source: a few words like "mezzo menu", "usda estimate" or "typical portion". Never comment on their eating.`;
+const FOOD_TOOL = {
+  name: "log_food",
+  description: "Log the foods with their calorie estimates.",
+  strict: true,
+  input_schema: {
+    type: "object",
+    properties: {
+      items: { type: "array", items: { type: "object", properties: { name: { type: "string" }, calories: { type: "integer" }, source: { type: "string" } }, required: ["name", "calories", "source"], additionalProperties: false } },
+    },
+    required: ["items"],
+    additionalProperties: false,
+  },
+};
+
+/** Food lookup: web search for restaurant nutrition, then log_food. Resumes if the search loop pauses. */
+async function food(client, text, near) {
+  const where = String(near || "").slice(0, 60);
+  const messages = [{ role: "user", content: `${String(text || "").slice(0, 300)}${where ? `\n(I'm near ${where}.)` : ""}` }];
+  for (let i = 0; i < 4; i++) {
+    const r = await client.messages.create({
+      model: MODEL, max_tokens: 1500, system: FOOD_SYSTEM, messages,
+      tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 3 }, FOOD_TOOL],
+    });
+    const use = r.content.find((b) => b.type === "tool_use" && b.name === "log_food");
+    if (use) return { items: use.input.items.slice(0, 12) };
+    if (r.stop_reason !== "pause_turn") break;
+    messages.push({ role: "assistant", content: r.content });
+  }
+  return { items: [] };
+}
+
+/** The wrap prompt, minus whole topics this person doesn't have (otherwise the model mentions their absence). */
+function wrapSystem(c) {
+  const has = (x) => (Array.isArray(x) ? x.length > 0 : !!x);
+  const parts = [WRAP.intro];
+  if (has(c.leetcode_today) || has(c.crusoe_bank) || has(c.interview) || has(c.redo_due_tomorrow)) {
+    parts.push(WRAP.leet.replace("${crusoe}", has(c.crusoe_bank) ? " for a Crusoe software engineering final round (crusoe_bank is their target list, and it matters most)" : ""));
+  }
+  if (has(c.days_to_final) || (c.classes || []).some((x) => x.final_in_days != null)) parts.push(WRAP.finals);
+  if (has(c.journal_today) || (c.recent_days || []).some((d) => d.journal)) parts.push(WRAP.journal);
+  if (c.food) parts.push(WRAP.food);
+  parts.push(WRAP.end);
+  return parts.join("\n\n");
+}
 
 /** One-shot helpers for the morning plan and the weekly note. */
 async function special(client, mode, context) {
@@ -203,7 +266,7 @@ async function special(client, mode, context) {
   }
   const r = await client.messages.create({
     model: MODEL, max_tokens: 800, output_config: { effort: "low" },
-    system: mode === "wrap" ? WRAP_SYSTEM : REVIEW_SYSTEM, messages: [{ role: "user", content }],
+    system: mode === "wrap" ? wrapSystem(context || {}) : REVIEW_SYSTEM, messages: [{ role: "user", content }],
   });
   return { note: r.content.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim() };
 }
@@ -235,14 +298,15 @@ export default async function handler(req, res) {
 
   const key = String(body.key || "");
   if (!KEY_RE.test(key)) return send(res, 400, { error: "bad sync key" });
-  const owners = String(process.env.HOPTRACK_OWNER_HASHES || "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (owners.length && !owners.includes(createHash("sha256").update(key).digest("hex"))) {
-    return send(res, 403, { error: "this device isn't linked to your account" });
-  }
+  // anyone can talk to bunny; everyone but the owner has a daily limit (see _limits.js)
+  const limited = await spend(key);
+  if (limited) return send(res, 429, { error: limited });
 
-  if (body.mode === "plan" || body.mode === "review" || body.mode === "wrap") {
+  if (body.mode === "plan" || body.mode === "review" || body.mode === "wrap" || body.mode === "food") {
     try {
-      return send(res, 200, await special(new Anthropic({ apiKey }), body.mode, body.context));
+      const client = new Anthropic({ apiKey });
+      if (body.mode === "food") return send(res, 200, await food(client, body.context && body.context.text, body.context && body.context.near));
+      return send(res, 200, await special(client, body.mode, body.context));
     } catch (e) {
       if (e instanceof Anthropic.APIError) return send(res, 502, { error: `Claude error ${e.status}` });
       return send(res, 500, { error: "something went wrong" });
