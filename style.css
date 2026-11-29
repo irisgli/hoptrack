@@ -1002,3 +1002,5 @@ body.mini .music { position: absolute; width: 1px; height: 1px; overflow: hidden
 .funpanel { position: relative; }
 .funpanel .fclose { position: absolute; top: 8px; right: 8px; opacity: .6; }
 .addbtn { display: block; width: 100%; text-align: left; }
+button.ctag { cursor: pointer; }
+.ctag-edit { width: 110px; font-size: 14px; }

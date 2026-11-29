@@ -281,7 +281,7 @@ test("this week cards show which class", async () => {
   await a.sync();
   const cards = await a.page.$$eval(".duecard", (els) => els.map((e) => e.textContent.replace(/\s+/g, " ").trim()));
   assert.ok(cards.some((c) => c.includes("Homework 10") && c.includes("cs 188")));
-  assert.ok(cards.some((c) => c.includes("Lab 8") && c.includes("DMA")));
+  assert.ok(cards.some((c) => c.includes("Lab 8") && c.includes("DATA 144")));
   await a.close();
 });
 
@@ -986,8 +986,10 @@ test("for fun: add, tap, rename a typo, color, minutes with a goal, fix a past d
   assert.equal(await a.page.getAttribute('[data-add="fun"]', "placeholder"), "add a hobby");
   await a.page.fill('[data-add="fun"]', "guiatr");
   await a.page.press('[data-add="fun"]', "Enter");
+  assert.equal(await a.page.inputValue('[data-add="fun"]'), "", "the box is empty and ready for the next one");
   await a.page.fill('[data-add="fun"]', "reading");
   await a.page.press('[data-add="fun"]', "Enter");
+  assert.equal(await a.page.inputValue('[data-add="fun"]'), "");
   let s = await a.state();
   const [g, r] = s.fun.items;
   const typeInto = async (sel, text) => { const f = a.page.locator(sel); await f.click(); await f.press("Meta+a"); await a.page.keyboard.type(text, { delay: 10 }); await a.page.keyboard.press("Tab"); };
@@ -1092,6 +1094,41 @@ test("customize shows your sync link so you can open your save on another device
   await a.page.click('[data-act="sync-link"]');
   const link = await a.page.inputValue('[aria-label="your sync link"]');
   assert.match(link, /#k=test_key_test_key_test_key_test_key_0001$/);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("DMA work in misc moves under the data 144 class and stays there after a sync merge", async () => {
+  const st = seedState({ tracks: [track("d144", "data 144", "min", 30)], plan: { "2026-11-28": { targets: {}, tasks: [
+    { id: "a", text: "Final Project Code (.ipynb/.zip)", done: false, course: "DMA'26", due: PT("2026-12-02"), ext: "x1" },
+    { id: "c", text: "buy stamps", done: false },
+  ] } } });
+  const a = await open({ state: st });
+  const s = await a.state();
+  assert.deepEqual(s.plan["2026-11-28"].tasks.map((x) => x.id), ["c"]);
+  assert.deepEqual(s.tracks[0].subs.map((x) => x.text), ["Final Project Code (.ipynb/.zip)"]);
+  const merged = await a.page.evaluate((old) => window.hopMerge(JSON.parse(localStorage.getItem("hoptrack.v1")), old), st);
+  assert.deepEqual(merged.plan["2026-11-28"].tasks.map((x) => x.id), ["c"]);
+  assert.equal(merged.tracks.find((t) => t.id === "d144").subs.length, 1);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("class labels: Canvas's DMA shows as DATA 144, and any label can be renamed by tapping it", async () => {
+  const st = seedState({ plan: { "2026-11-28": { targets: {}, tasks: [
+    { id: "a", text: "Final Project Code (.ipynb/.zip)", done: false, course: "DMA'26", due: PT("2026-12-02"), ext: "x1" },
+    { id: "b", text: "Final Project Presentation (.pdf)", done: false, course: "DMA'26", due: PT("2026-12-02"), ext: "x2" },
+    { id: "c", text: "essay", done: false, course: "ENGLISH R1A", due: PT("2026-12-03"), ext: "x3" },
+  ] } } });
+  const a = await open({ state: st });
+  const labels = () => a.page.$$eval(".ctag", (els) => els.map((e) => e.textContent.trim()));
+  assert.deepEqual(await labels(), ["DATA 144", "DATA 144", "ENGLISH R1A"]);
+  await a.page.click('.ctag[data-c="englishr1a"]');
+  await a.page.fill('[data-course="englishr1a"]', "R1A");
+  await a.page.press('[data-course="englishr1a"]', "Enter");
+  assert.deepEqual(await labels(), ["DATA 144", "DATA 144", "R1A"]);
+  const s = await a.state();
+  assert.deepEqual(s.courseNames, { dma: "DATA 144", englishr1a: "R1A" });
   assert.deepEqual(a.errors, []);
   await a.close();
 });

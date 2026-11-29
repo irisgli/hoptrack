@@ -71,6 +71,9 @@
     s.charts = { ...d.charts, ...(s.charts || {}) };
     s.food = { ...d.food, ...(s.food || {}) };
     s.fun = { ...d.fun, ...(s.fun || {}) };
+    s.courseNames = s.courseNames || {};
+    // Berkeley's DATA 144 shows up on Canvas as "DMA'26"
+    if (!("dma" in s.courseNames)) s.courseNames.dma = "DATA 144";
     s.fun.items.forEach((h) => { if (h.weekly != null && h.goal == null) { h.goal = h.weekly; h.per = "week"; delete h.weekly; } });
     if (!s.food.since) { const first = Object.keys(s.food.days).filter((k) => s.food.days[k].water).sort()[0]; if (first) s.food.since = first; }
     if (!s.lc.seeded) {
@@ -149,6 +152,9 @@
     ["wraps", "reviews", "imported"].forEach((f) => { out[f] = { ...(o[f] || {}), ...(out[f] || {}) }; });
     out.jobsSeen = [...new Set([...(o.jobsSeen || []), ...(out.jobsSeen || [])])].slice(-800);
     out.booksDone = byId((out.booksDone || []).map((x, i) => ({ id: x.id || `${x.title}|${x.on}`, ...x })), (o.booksDone || []).map((x) => ({ id: x.id || `${x.title}|${x.on}`, ...x })));
+    // work that moved under a class on one device shouldn't come back as misc from the other copy
+    const inClass = new Set((out.tracks || []).flatMap((t) => (t.subs || []).map((x) => x.id)));
+    Object.values(out.plan || {}).forEach((p) => { p.tasks = (p.tasks || []).filter((x) => !inClass.has(x.id)); });
     out.updatedAt = Math.max(a.updatedAt || 0, b.updatedAt || 0) + 1;
     return out;
   }
@@ -722,7 +728,9 @@
     return `<li class="item ${o.done ? "is-done" : ""}" ${list ? `draggable="true" data-drag="${list}" data-sid="${o.id}"` : ""}>
       <button class="check" data-act="${act}-check" data-sid="${o.id}" ${extra} aria-label="toggle ${esc(o.text)}">${I.check}</button>
       ${text}
-      ${o.course ? `<span class="ctag">${esc(String(o.course).replace(/['’]?\d{2}$/, "").trim())}</span>` : ""}
+      ${o.course ? (renamingCourse === labelKey(o.course)
+        ? `<input class="field ctag-edit" data-course="${esc(labelKey(o.course))}" value="${esc(courseLabel(o.course))}" maxlength="24" aria-label="class name">`
+        : `<button class="ctag" data-act="course-rename" data-c="${esc(labelKey(o.course))}" title="tap to rename this class">${esc(courseLabel(o.course))}</button>`) : ""}
       ${o.done ? "" : (o.due ? `<button class="duebtn" data-act="edit-due" data-sid="${o.id}" title="change due date">${dueChip(o.due)}</button>` : `<button class="tchip" data-act="edit-due" data-sid="${o.id}" aria-label="set due date">+ due</button>`)}
       ${time}
       <button class="x" data-act="${act}-del" data-sid="${o.id}" ${extra} aria-label="remove">${I.x}</button>
@@ -800,7 +808,7 @@
     };
     return `<div class="sec-h">this week</div><div class="duestrip">${items.map((x) => {
       const l = label(x.due);
-      return `<div class="duecard ${/^late|^today/.test(l) ? "hot" : ""}"><b>${l}</b><span>${esc(x.text)}</span>${x.where && x.where !== "misc" ? `<em>${esc(x.where)}</em>` : x.course ? `<em>${esc(x.course)}</em>` : ""}</div>`;
+      return `<div class="duecard ${/^late|^today/.test(l) ? "hot" : ""}"><b>${l}</b><span>${esc(x.text)}</span>${x.where && x.where !== "misc" ? `<em>${esc(x.where)}</em>` : x.course ? `<em>${esc(courseLabel(x.course))}</em>` : ""}</div>`;
     }).join("")}</div>`;
   }
 
@@ -1135,7 +1143,10 @@
   const school = { status: null, msg: "", busy: false, news: [], at: 0 };
   const courseKey = (x) => String(x || "").toLowerCase().replace(/compsci/g, "cs").replace(/\bc(?=\d)/g, "").replace(/[^a-z0-9]/g, "");
   function trackForCourse(course) {
-    const c = courseKey(course);
+    // a renamed class (DMA shown as DATA 144) counts toward the track for its new name
+    const raw = String(course || "").replace(/['’]?\d{2}$/, "").trim();
+    const named = (S.courseNames || {})[raw.toLowerCase().replace(/[^a-z0-9]/g, "")];
+    const c = courseKey(named || course);
     if (!c) return null;
     // only names with a course number (cs188, data140) match, so a track called "reading" never grabs a class
     return S.tracks.find((t) => [t.name, ...String(t.match || "").split(",")].map(courseKey).filter((a) => a.length >= 3 && /\d/.test(a)).some((a) => c.includes(a))) || null;
@@ -1265,6 +1276,20 @@
   /** The calendar day a deadline belongs to: something due at exactly 12:00am counts for the night before. */
   const dueKey = (ms) => { const d = new Date(ms); return d.getHours() === 0 && d.getMinutes() === 0 ? dkey(new Date(ms - 60e3)) : dkey(d); };
   /** Every subtask and misc to-do that came from school, with where it lives. */
+  /** class work sitting in misc moves under its class once a track matches (like DMA, renamed DATA 144) */
+  function rehomeClassWork() {
+    let moved = 0;
+    Object.values(S.plan).forEach((p) => {
+      p.tasks = (p.tasks || []).filter((x) => {
+        const t = x.course && trackForCourse(x.course);
+        if (!t) return true;
+        if (!t.subs.some((y) => y.id === x.id)) { const y = { ...x }; delete y.course; t.subs.push(y); }
+        moved++;
+        return false;
+      });
+    });
+    return moved;
+  }
   function schoolHoldings() {
     const out = [];
     S.tracks.forEach((t) => t.subs.forEach((x) => { if (x.ext) out.push({ x, t }); }));
@@ -1281,6 +1306,7 @@
     const norm = (x) => String(x).toLowerCase().replace(/[^a-z0-9]/g, "");
     const practice = /^\[ungraded\]|practice version/i;
     items = items.filter((it) => !practice.test(it.title) && it.due);
+    rehomeClassWork();
     S.tracks.forEach((t) => { t.subs = t.subs.filter((x) => !(x.ext && !x.done && practice.test(x.text))); });
     // group copies of one assignment: same class, same name, due within a day of each other
     const groups = [];
@@ -1366,6 +1392,24 @@
     });
     return n;
   }
+  /* class labels on to-dos ("DMA'26" from Canvas): tap one to give it a better name, used everywhere */
+  const courseRaw = (c) => String(c || "").replace(/['’]?\d{2}$/, "").trim();
+  const labelKey = (c) => courseRaw(c).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const courseLabel = (c) => (S.courseNames || {})[labelKey(c)] || courseRaw(c);
+  let renamingCourse = null;
+  function finishCourse(el, keep) {
+    if (renamingCourse === null) return;
+    const k = el.dataset.course, v = el.value.trim();
+    renamingCourse = null;
+    if (keep) {
+      S.courseNames = S.courseNames || {};
+      if (v && v !== courseRaw(k)) S.courseNames[k] = v.slice(0, 24); else delete S.courseNames[k];
+      rehomeClassWork();
+      save();
+    }
+    render();
+  }
+  document.addEventListener("focusout", (e) => { const el = e.target; if (el.dataset && el.dataset.course) finishCourse(el, true); });
   const shortCourse = (c) => String(c || "").replace(/\s+(LEC|DIS|LAB|SEM)\b.*$/i, "").replace(/\s+(FA|SP|SU)\d{2}$/i, "").replace(/\s+(Fall|Spring|Summer)\s+\d{4}$/i, "").trim();
   /* finals: practice exams per class, plus how much the class actually got this week */
   const isCourse = (t) => t.unit === "min" && /\d/.test(`${t.name} ${t.match || ""}`);
@@ -2565,6 +2609,11 @@
         break;
       }
       case "fun-open": funOpen = funOpen === id ? null : id; funAdding = false; break;
+      case "course-rename": {
+        renamingCourse = b.dataset.c; render();
+        const f = document.querySelector(`[data-course="${CSS.escape(b.dataset.c)}"]`); if (f) { f.focus(); f.select(); }
+        return;
+      }
       case "misc-add": miscAdding = true; render(); { const f = document.querySelector('[data-add="task"]'); if (f) f.focus(); } return;
       case "fun-add": funAdding = true; funOpen = null; render(); { const f = document.querySelector('[data-add="fun"]'); if (f) f.focus(); } return;
       case "fun-color": { const h = S.fun.items.find((x) => x.id === id); if (h) h.color = b.dataset.c; break; }
@@ -2905,11 +2954,13 @@
     const el = e.target;
     if (el.dataset && el.dataset.rename && (e.key === "Enter" || e.key === "Escape")) { e.preventDefault(); endRename(); return; }
     if (el.dataset && el.dataset.edit && (e.key === "Enter" || e.key === "Escape")) { e.preventDefault(); endEdit(); return; }
+    if (el.dataset && el.dataset.course && (e.key === "Enter" || e.key === "Escape")) { e.preventDefault(); finishCourse(el, e.key === "Enter"); return; }
     if (el.dataset && el.dataset.gtitle && (e.key === "Enter" || e.key === "Escape")) { e.preventDefault(); endGoalRename(); return; }
     if (e.key === "Enter" && !e.shiftKey && el.id === "chatIn") { e.preventDefault(); sendChat(); return; }
     if (e.key !== "Enter" || !el.dataset || !el.dataset.add) return;
     const text = el.value.trim();
     if (!text) return;
+    el.value = ""; // clear before the redraw, which keeps your place in this box
     if (el.dataset.add === "job") {
       // add one or several companies (comma or line separated); counting stays on the + button
       text.split(/[,\n]+/).map((x) => x.trim()).filter(Boolean).reverse().forEach((company) => {
@@ -3267,6 +3318,7 @@
   document.body.classList.toggle("mini", popped || !!S.mini);
   if (mac) mac.postMessage({ mini: document.body.classList.contains("mini") });
   if (rollOver()) save();
+  if (rehomeClassWork()) save();
   render();
   cloud.start();
   // automatic school sync: on open, every 5 minutes, and when you come back after 2+ minutes
