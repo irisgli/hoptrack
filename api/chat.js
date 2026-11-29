@@ -192,7 +192,7 @@ being neglected, with the numbers. A finished practice exam is strong output.`,
   journal: `Read journal_today (their mood and own reflection) and recent_days. If they named why the day went the way it did (tired,
 distracted, stuck, a hard week), respond to that specifically; if their reflection says the day felt productive but the numbers say
 otherwise, or the opposite, point out the gap kindly but clearly; if the same blocker or slump shows up across recent days, name the
-pattern. Never quote long passages back, and treat what they wrote as private.`,
+pattern. Never quote what they wrote: say it in your own words, and treat it as private.`,
   fun: `They also keep hobbies just for fun (fun.hobbies), which never count against them. If they did one today, enjoy it with them in a
 few words. If they worked a lot and haven't touched any hobby in several days, gently suggest one by name for tomorrow as a real break,
 not as another task. Never scold them for skipping a hobby.`,
@@ -268,11 +268,22 @@ async function special(client, mode, context) {
     const use = r.content.find((b) => b.type === "tool_use" && b.name === "suggest_plan");
     return use ? { plan: use.input.items.slice(0, 8), note: use.input.note } : { plan: [], note: "nothing to suggest right now." };
   }
-  const r = await client.messages.create({
-    model: MODEL, max_tokens: 800, output_config: { effort: "low" },
-    system: mode === "wrap" ? wrapSystem(context || {}) : REVIEW_SYSTEM, messages: [{ role: "user", content }],
-  });
-  return { note: r.content.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim() };
+  const system = mode === "wrap" ? wrapSystem(context || {}) : REVIEW_SYSTEM;
+  const ask = async (extra) => {
+    const r = await client.messages.create({ model: MODEL, max_tokens: 800, output_config: { effort: "low" }, system: system + extra, messages: [{ role: "user", content }] });
+    return r.content.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
+  };
+  let note = await ask("");
+  // a note that stops mid-thought (like "your journal says:") gets one retry, then is trimmed to its last full sentence
+  if (cutOff(note)) note = await ask("\n\nFinish every sentence. Don't end on a colon, and don't quote anything.");
+  return { note: wholeSentences(note) };
+}
+const cutOff = (t) => !t || !/[.!?)"']$/.test(t.trim());
+function wholeSentences(t) {
+  t = String(t || "").trim();
+  if (!cutOff(t)) return t;
+  const end = Math.max(t.lastIndexOf(". "), t.lastIndexOf("! "), t.lastIndexOf("? "));
+  return end > 0 ? t.slice(0, end + 1) : t.replace(/[:;,\s]+$/, "") + ".";
 }
 
 function send(res, code, body) {

@@ -384,7 +384,9 @@ test("reading: book and page progress", async () => {
 test("end of day wrap shows in the evening and moves misc to tomorrow", async () => {
   const st = seedState({ plan: { "2026-11-28": { targets: {}, tasks: [{ id: "t1", text: "laundry", done: false }] } } });
   const morning = await open({ state: st });
-  assert.equal(await morning.page.locator('[data-act="wrap-open"]').count(), 0);
+  // the link is there any time of day; the card itself only opens on its own at night
+  assert.equal(await morning.page.locator('[data-act="wrap-open"]').count(), 1);
+  assert.equal(await morning.page.locator(".post.wrap").count(), 0);
   await morning.close();
   const a = await open({ state: st, at: new Date("2026-11-28T19:00:00-08:00") });
   await a.page.click('[data-act="wrap-open"]');
@@ -754,6 +756,30 @@ test("honest wrap: long hours with little done gets called out, and shows itself
   assert.match(await a.text(".post.wrap"), /ask bunny again/);
   await a.page.click('[data-act="wrap-close"]');
   assert.equal(await a.page.locator(".post.wrap").count(), 0);
+  await a.close();
+});
+
+test("honest wrap: staying up past midnight still gets yesterday's feedback", async () => {
+  const st = seedState({ log: { "2026-11-28": { cs188: 120 } }, plan: { "2026-11-28": { targets: {}, tasks: [{ id: "t1", text: "laundry", done: false }] } } });
+  let sent;
+  const a = await open({ state: st, at: new Date("2026-11-29T01:30:00-08:00"), api: { chat: (b) => { sent = b; return { note: "two hours on 188." }; } } });
+  assert.match(await a.text(".post.wrap .pdate"), /yesterday, honestly/);
+  await a.page.waitForSelector(".post.wrap .rnote");
+  assert.equal(sent.context.minutes_worked, 120);
+  await a.page.click('[data-act="wrap-close"]');
+  const s = await a.state();
+  assert.equal(s.wraps["2026-11-28"], "two hours on 188.");
+  assert.ok(s.plan["2026-11-29"].tasks.some((x) => x.text === "laundry"));
+  assert.equal(await a.page.locator(".post.wrap").count(), 0);
+  assert.match(await a.text('[data-act="wrap-open"]'), /how did yesterday go/);
+  await a.close();
+});
+
+test("honest wrap: a note saved cut off is asked for again", async () => {
+  const st = seedState({ log: { "2026-11-28": { cs188: 60 } }, wraps: { "2026-11-28": "nothing got finished. your journal is honest about that:" } });
+  const a = await open({ state: st, at: new Date("2026-11-28T22:00:00-08:00"), api: { chat: () => ({ note: "an hour in, nothing finished yet." }) } });
+  await a.page.waitForSelector(".post.wrap .rnote");
+  assert.equal(await a.text(".post.wrap .rnote"), "an hour in, nothing finished yet.");
   await a.close();
 });
 

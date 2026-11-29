@@ -1458,6 +1458,9 @@
 
   /* end of day wrap */
   let wrapOpen = false;
+  // staying up past midnight still counts as the day you were living: before 5am the wrap is about yesterday
+  const lateNight = () => new Date().getHours() < 5;
+  const wrapDay = () => (lateNight() ? shiftKey(todayKey(), -1) : todayKey());
   const focusOn = (k) => S.tracks.reduce((n, t) => n + (t.unit === "min" ? val(k, t.id) : ((S.focusLog[k] || {})[t.id] || 0)), 0);
   /**
    * The honest part: how much time went in, and what came out of it.
@@ -1509,14 +1512,15 @@
   const nextFinal = () => S.reminders.filter((r) => r.exam && /final/i.test(r.text) && r.on && daysUntil(r.on) >= 0).sort((a, b) => (a.on < b.on ? -1 : 1))[0];
   let wrapAsked = "";
   function wrapUI() {
-    const k = todayKey();
-    if (!(wrapOpen || (new Date().getHours() >= 21 && S.wrapShut !== k))) return "";
-    const f = wrapFacts(k), note = S.wraps[k];
+    const k = wrapDay(), h = new Date().getHours();
+    if (!(wrapOpen || ((h >= 21 || h < 5) && S.wrapShut !== k))) return "";
+    // a note saved cut off mid-thought (ending on "that:") gets asked again
+    const f = wrapFacts(k), note = /[.!?)"']$/.test(String(S.wraps[k] || "").trim()) ? S.wraps[k] : null;
     const done = [...f.exams, ...f.subs, ...f.todos, ...f.lc.names];
     const vs = f.avg >= 10 ? Math.round((f.focus / f.avg - 1) * 100) : null;
     if (!note && wrapAsked !== k && cloud.key) { wrapAsked = k; setTimeout(wrapNote, 0); }
     return `<div class="post wrap">
-      <header class="phead"><span class="pdate">today, honestly</span><span class="verdict v-${f.verdict[1]}">${f.verdict[0]}</span></header>
+      <header class="phead"><span class="pdate">${lateNight() ? "yesterday" : "today"}, honestly</span><span class="verdict v-${f.verdict[1]}">${f.verdict[0]}</span></header>
       <div class="rgrid">
         <div><b>${fmtMin(f.focus)}</b><span>${f.planned ? `of ${fmtMin(f.planned)} planned` : "worked"}</span></div>
         <div><b>${f.things}</b><span>things done</span></div>
@@ -1530,7 +1534,7 @@
     </div>`;
   }
   async function wrapNote() {
-    const k = todayKey(), f = wrapFacts(k), fin = nextFinal();
+    const k = wrapDay(), f = wrapFacts(k), fin = nextFinal();
     const bank = S.lc.probs.filter((p) => p.crusoe);
     toast("bunny is looking at your day...");
     try {
@@ -1575,7 +1579,7 @@
     } catch (e) { toast(e.message); }
   }
   function moveToTomorrow() {
-    const k = todayKey(), p = S.plan[k];
+    const k = wrapDay(), p = S.plan[k];
     if (!p) return 0;
     // only plain to-dos move; anything with a deadline stays where it is
     const left = (p.tasks || []).filter((x) => !x.done && !x.due);
@@ -2077,7 +2081,7 @@
       + `<div class="sec-h daily-h"><span>daily</span>${isToday && !planSuggest ? `<button class="link plan-btn" data-act="plan-day">plan my day</button>` : ""}</div>`
       + (ts.length ? `<div class="list">${rows}</div>` : (S.tracks.length ? `<div class="empty">nothing planned. bring a track back below</div>` : `<div class="empty">add your first daily below: a class, leetcode, the gym, anything you want to show up for</div>`));
     const wrap = isToday ? wrapUI() : "";
-    const wrapBtn = isToday && !wrap && new Date().getHours() >= 17 ? `<button class="link wrapbtn" data-act="wrap-open">how did today go?</button>` : "";
+    const wrapBtn = isToday && !wrap ? `<button class="link wrapbtn" data-act="wrap-open">how did ${lateNight() ? "yesterday" : "today"} go?</button>` : "";
     return nav + wrap + list + (S.show.todos ? taskSec : "") + (S.show.fun ? funUI(k) : "") + (S.show.food && isToday ? foodUI(k) : "") + offLine + wrapBtn;
   }
 
@@ -2903,7 +2907,7 @@
       case "gs-pw": gsPw = true; break;
       case "wrap-open": wrapOpen = true; window.scrollTo({ top: 0, behavior: "smooth" }); break;
       case "wrap-note": wrapNote(); return;
-      case "wrap-close": { const n = moveToTomorrow(); wrapOpen = false; S.wrapShut = todayKey(); toast(n ? `moved ${n} to tomorrow. goodnight` : "goodnight"); break; }
+      case "wrap-close": { const n = moveToTomorrow(); wrapOpen = false; S.wrapShut = wrapDay(); toast(n ? `moved ${n} to tomorrow. goodnight` : "goodnight"); break; }
       case "book-new":
         S.booksDone.push({ title: S.book.title, total: S.book.total, on: todayKey() });
         S.book = { title: "", page: 0, total: 0 };
