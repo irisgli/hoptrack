@@ -13,7 +13,8 @@ Keep their long-term goals and deadlines accurate with the tools:
 - When they report progress, call update_goal with milestone_progress for every milestone that changed. Estimate partial work: "half of hashing" means hashing is 0.5. Never lower a fraction unless they say they lost ground.
 - If they name parts of a goal that aren't milestones yet, call add_milestones first. Its result gives you the new milestone ids; then call update_goal with them.
 - create_goal only when they ask for a new long-term goal. Include the parts they mention as milestones. Its result gives you the goal id and milestone ids.
-- add_deadline when they mention or paste a due date. Match it to a track id when the course fits, otherwise use an empty track_id.
+- add_deadline when they mention or paste a new due date. Match it to a track id when the course fits, otherwise use an empty track_id. Check the existing items first: if it's already there, edit it instead of adding a copy.
+- The context lists their existing items (assignments, subtasks and to-dos, with due dates and the day they plan to work on them) and reminders (exams and important dates). Use edit_item to move a due date, choose a day to work on something ("do it monday", "start 3 days before"), rename, mark done, or remove. Use edit_reminder for reminders. When they name something loosely ("the data 140 homework"), pick the matching item; if two could match, ask which one.
 Use ids exactly as given in the context or in tool results. Dates are YYYY-MM-DD; resolve "tomorrow" or "Dec 5" against today's date in the context.
 Then reply in one or two short, casual, lowercase sentences saying what you changed, including the goal's new percent if it changed. No emojis, no em dashes. Never mention ids or tools.`;
 
@@ -85,6 +86,41 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "edit_item",
+    description: "Change an existing item (assignment, subtask or to-do). Use empty strings and false for anything that stays the same.",
+    strict: true,
+    input_schema: {
+      type: "object",
+      properties: {
+        item_id: str,
+        new_title: { type: "string", description: "New title, or empty string." },
+        new_due_date: { type: "string", description: "YYYY-MM-DD, or empty string to keep." },
+        plan_on: { type: "string", description: "YYYY-MM-DD day to work on it, or empty string to keep." },
+        mark_done: { type: "boolean" },
+        remove: { type: "boolean" },
+      },
+      required: ["item_id", "new_title", "new_due_date", "plan_on", "mark_done", "remove"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "edit_reminder",
+    description: "Change or remove a reminder (exams, registration and other important dates). Empty strings and false keep things the same.",
+    strict: true,
+    input_schema: {
+      type: "object",
+      properties: {
+        reminder_id: str,
+        new_text: { type: "string", description: "New text, or empty string." },
+        new_date: { type: "string", description: "YYYY-MM-DD, or empty string to keep." },
+        days_early: { type: "integer", description: "How many days before to start showing it, or 0 to keep." },
+        remove: { type: "boolean" },
+      },
+      required: ["reminder_id", "new_text", "new_date", "days_early", "remove"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const newId = () => randomBytes(5).toString("hex");
@@ -137,6 +173,10 @@ const REVIEW_SYSTEM = `You are Bunny, a warm study buddy. Write a short weekly r
 focus hours, best day, the track that slipped, their moods, and goal progress. Two or three short, kind, lowercase sentences:
 one honest observation, one thing to celebrate, one small suggestion for next week. No emojis, no em dashes, no lists.`;
 
+const WRAP_SYSTEM = `You are Bunny, a warm study buddy. It's the end of a college student's day. From what they finished and what's carrying over,
+write two short, kind, lowercase sentences: celebrate something specific they got done, then one gentle line about tomorrow.
+If they did little, be gentle, never guilt them. No emojis, no em dashes, no lists.`;
+
 /** One-shot helpers for the morning plan and the weekly note. */
 async function special(client, mode, context) {
   const content = `Context: ${JSON.stringify(context || {}).slice(0, 20000)}`;
@@ -150,7 +190,7 @@ async function special(client, mode, context) {
   }
   const r = await client.messages.create({
     model: MODEL, max_tokens: 800, output_config: { effort: "low" },
-    system: REVIEW_SYSTEM, messages: [{ role: "user", content }],
+    system: mode === "wrap" ? WRAP_SYSTEM : REVIEW_SYSTEM, messages: [{ role: "user", content }],
   });
   return { note: r.content.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim() };
 }
@@ -187,7 +227,7 @@ export default async function handler(req, res) {
     return send(res, 403, { error: "this device isn't linked to your account" });
   }
 
-  if (body.mode === "plan" || body.mode === "review") {
+  if (body.mode === "plan" || body.mode === "review" || body.mode === "wrap") {
     try {
       return send(res, 200, await special(new Anthropic({ apiKey }), body.mode, body.context));
     } catch (e) {

@@ -133,7 +133,7 @@ final class DragStrip: NSView {
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate, NSWindowDelegate {
   private var window: NSWindow!
   private var glass: NSVisualEffectView!
-  private var web: WKWebView!
+  fileprivate var web: WKWebView!
   private var status: NSStatusItem!
   private var pinItem: NSMenuItem!
   private var miniItem: NSMenuItem!
@@ -146,6 +146,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
   fileprivate var barTick: Timer?
   private var fullHeight: CGFloat = 760
   private let defaults = UserDefaults.standard
+  fileprivate let gsLogin = GradescopeLogin()
+  fileprivate let gsReader = GradescopeReader()
 
   private var siteURL: URL {
     URL(string: defaults.string(forKey: "url") ?? defaultURL) ?? URL(string: defaultURL)!
@@ -158,6 +160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     registerHotKey()
     setupNotifications()
     show()
+    // keep school deadlines fresh even while the window is hidden
+    Timer.scheduledTimer(withTimeInterval: 5 * 60, repeats: true) { [weak self] _ in
+      self?.web.evaluateJavaScript("window.hopSchoolSync && window.hopSchoolSync()")
+    }
   }
 
   // Option + Command + B shows or hides the window from any app.
@@ -296,7 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
   }
 
-  private func show() {
+  fileprivate func show() {
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
   }
@@ -383,6 +389,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     if let sch = body["schedule"] as? [String: Any], let id = sch["id"] as? String, let at = sch["at"] as? Double {
       scheduleNotification(id: id, at: at, title: sch["title"] as? String ?? "hop to it", body: sch["body"] as? String ?? "")
     }
+    if body["gsLogin"] as? Bool == true { openGradescopeLogin() }
+    if body["gsFetch"] as? Bool == true { fetchGradescope() }
+    if body["gsLogout"] as? Bool == true { forgetGradescope() }
     if let id = body["cancel"] as? String {
       UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
     }
@@ -449,6 +458,208 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     if !isMini { fullHeight = window.frame.height }
   }
   func windowDidBecomeKey(_ notification: Notification) { refreshMenu() }
+}
+
+// MARK: Gradescope through your own sign-in (works with school SSO)
+
+private let gsBase = "https://www.gradescope.com"
+private let gsUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+
+/// Keeps the Gradescope sign-in across restarts: its cookies only last for the session, so they're saved in the keychain.
+enum GSKeychain {
+  private static let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "HopToIt Gradescope", kSecAttrAccount as String: "cookies"]
+  static func save(_ cookies: [HTTPCookie]) {
+    let list = cookies.compactMap { c -> [String: String]? in
+      var d: [String: String] = [:]
+      c.properties?.forEach { d[$0.key.rawValue] = "\($0.value)" }
+      d.removeValue(forKey: HTTPCookiePropertyKey.expires.rawValue)
+      d.removeValue(forKey: HTTPCookiePropertyKey.discard.rawValue)
+      return d
+    }
+    guard let data = try? JSONSerialization.data(withJSONObject: list) else { return }
+    SecItemDelete(query as CFDictionary)
+    var add = query; add[kSecValueData as String] = data
+    SecItemAdd(add as CFDictionary, nil)
+  }
+  static func load() -> [HTTPCookie] {
+    var q = query; q[kSecReturnData as String] = true
+    var out: AnyObject?
+    guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data,
+          let list = try? JSONSerialization.jsonObject(with: data) as? [[String: String]] else { return [] }
+    return list.compactMap { d in
+      var props: [HTTPCookiePropertyKey: Any] = [:]
+      d.forEach { props[HTTPCookiePropertyKey($0.key)] = $0.value }
+      props[.expires] = Date().addingTimeInterval(30 * 86400)
+      return HTTPCookie(properties: props)
+    }
+  }
+  static func clear() { SecItemDelete(query as CFDictionary) }
+}
+
+/// Watches the sign-in window and closes it once Gradescope shows your account.
+final class GradescopeLogin: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+  var window: NSWindow?
+  var done: (() -> Void)?
+  private var finished = false
+  func start() { finished = false }
+  private func finish() {
+    guard !finished else { return }
+    finished = true
+    let w = window; window = nil
+    w?.close()
+    done?()
+  }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard let url = webView.url, url.host?.hasSuffix("gradescope.com") == true, !url.path.hasPrefix("/login") else { return }
+    // signed in once Gradescope shows your courses, wherever it lands
+    webView.evaluateJavaScript("!!document.querySelector('.courseBox, .courseList, a[href^=\\'/courses/\\']')") { [weak self] r, _ in
+      if (r as? Bool) == true || url.path.hasPrefix("/account") { self?.finish() }
+    }
+  }
+  // closing the window yourself also counts; the next sync tells if it worked
+  func windowWillClose(_ notification: Notification) { finish() }
+  // school sign-in pages sometimes open a popup; keep it in the same window
+  func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+    if let url = action.request.url { webView.load(URLRequest(url: url)) }
+    return nil
+  }
+}
+
+extension AppDelegate {
+  func openGradescopeLogin() {
+    let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 700), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+    w.title = "Sign in to Gradescope"
+    w.isReleasedWhenClosed = false
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .default()
+    let view = WKWebView(frame: w.contentView!.bounds, configuration: config)
+    view.autoresizingMask = [.width, .height]
+    view.customUserAgent = gsUA
+    gsLogin.window = w
+    gsLogin.start()
+    w.delegate = gsLogin
+    gsLogin.done = { [weak self] in
+      WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+        let mine = cookies.filter { $0.domain.contains("gradescope.com") }
+        if !mine.isEmpty { GSKeychain.save(mine) }
+        DispatchQueue.main.async {
+          self?.web.evaluateJavaScript("window.hopGsSignedIn && window.hopGsSignedIn()")
+          self?.show()
+        }
+      }
+    }
+    view.navigationDelegate = gsLogin
+    view.uiDelegate = gsLogin
+    w.contentView = view
+    w.center()
+    view.load(URLRequest(url: URL(string: "\(gsBase)/login")!))
+    NSApp.activate(ignoringOtherApps: true)
+    w.makeKeyAndOrderFront(nil)
+  }
+
+  func forgetGradescope() {
+    GSKeychain.clear()
+    let store = WKWebsiteDataStore.default().httpCookieStore
+    store.getAllCookies { cookies in
+      cookies.filter { $0.domain.contains("gradescope.com") }.forEach { store.delete($0) }
+    }
+  }
+
+  /// Reads your Gradescope account and course pages in a hidden browser that shares the sign-in, then hands the HTML to the page.
+  func fetchGradescope() {
+    guard gsReader.busy == false else { return }
+    let saved = GSKeychain.load()
+    let store = WKWebsiteDataStore.default().httpCookieStore
+    let group = DispatchGroup()
+    saved.forEach { c in group.enter(); store.setCookie(c) { group.leave() } }
+    group.notify(queue: .main) { [weak self] in
+      guard let self = self else { return }
+      self.gsReader.run { [weak self] payload in
+        // keep the freshest sign-in for next time
+        if payload["ok"] as? Bool == true {
+          store.getAllCookies { cookies in
+            let mine = cookies.filter { $0.domain.contains("gradescope.com") }
+            if !mine.isEmpty { GSKeychain.save(mine) }
+          }
+        }
+        self?.deliverGradescope(payload)
+      }
+    }
+  }
+
+  private func deliverGradescope(_ payload: [String: Any]) {
+    guard let data = try? JSONSerialization.data(withJSONObject: payload),
+          var json = String(data: data, encoding: .utf8) else { return }
+    json = json.replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    DispatchQueue.main.async { self.web.evaluateJavaScript("window.hopGsPages && window.hopGsPages(\(json))") }
+  }
+}
+
+/// Loads Gradescope pages one at a time in an offscreen web view (same cookies as the sign-in window).
+final class GradescopeReader: NSObject, WKNavigationDelegate {
+  private var view: WKWebView?
+  private var host: NSWindow?
+  private var queue: [String] = []
+  private var account = ""
+  private var courses: [[String: String]] = []
+  private var finish: (([String: Any]) -> Void)?
+  private(set) var busy = false
+
+  func run(_ done: @escaping ([String: Any]) -> Void) {
+    busy = true; finish = done; account = ""; courses = []
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .default()
+    let v = WKWebView(frame: NSRect(x: 0, y: 0, width: 1000, height: 800), configuration: config)
+    v.customUserAgent = gsUA
+    v.navigationDelegate = self
+    view = v
+    // web views only load reliably inside a window; keep this one invisible and offscreen
+    let w = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 1000, height: 800), styleMask: [.borderless], backing: .buffered, defer: false)
+    w.isReleasedWhenClosed = false
+    w.alphaValue = 0
+    w.ignoresMouseEvents = true
+    w.contentView = v
+    w.orderBack(nil)
+    host = w
+    queue = ["/account"]
+    next()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in if self?.busy == true { self?.end(["ok": false]) } }
+  }
+  private func next() {
+    guard let path = queue.first else {
+      end(["ok": true, "account": account, "courses": courses, "path": "/account", "size": account.count]); return
+    }
+    view?.load(URLRequest(url: URL(string: gsBase + path)!))
+  }
+  private func end(_ payload: [String: Any]) {
+    guard busy else { return }
+    busy = false; view?.navigationDelegate = nil; view = nil
+    host?.orderOut(nil); host = nil
+    finish?(payload)
+  }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    let path = queue.isEmpty ? "" : queue.removeFirst()
+    if webView.url?.path.hasPrefix("/login") == true { end(["ok": false, "signedOut": true]); return }
+    webView.evaluateJavaScript("document.documentElement.outerHTML") { [weak self] r, _ in
+      guard let self = self else { return }
+      let html = r as? String ?? ""
+      if path == "/account" {
+        self.account = html
+        let re = try! NSRegularExpression(pattern: "href=\"/courses/(\\d+)\"")
+        var ids: [String] = []
+        for m in re.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+          if let r = Range(m.range(at: 1), in: html), !ids.contains(String(html[r])) { ids.append(String(html[r])) }
+        }
+        self.queue = ids.prefix(8).map { "/courses/\($0)" }
+      } else if let id = path.split(separator: "/").last {
+        self.courses.append(["id": String(id), "html": html])
+      }
+      self.next()
+    }
+  }
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { skip() }
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { skip() }
+  private func skip() { if !queue.isEmpty { queue.removeFirst() }; next() }
 }
 
 // MARK: menu bar text and notifications

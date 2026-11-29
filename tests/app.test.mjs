@@ -1,0 +1,627 @@
+// End-to-end tests for hop to it. Runs the real page in headless Chrome with the
+// clock fixed and every /api call answered by fakes, so no real account or
+// cloud data is touched. Run: npm test
+import { test, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { extname, join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { chromium } from "playwright-core";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png" };
+const TZ = "America/Los_Angeles";
+const NOW = new Date("2026-11-28T10:00:00-08:00"); // a Saturday
+const PT = (day, h = 23, m = 59) => new Date(`${day}T${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:00-08:00`).getTime();
+
+/* ---------- fixtures ---------- */
+const track = (id, name, unit, target, match = "") => ({ id, name, unit, target, days: [0, 1, 2, 3, 4, 5, 6], match, subs: [] });
+function seedState(extra = {}) {
+  return {
+    v: 6, name: "test", theme: "paper", updatedAt: NOW.getTime(), since: "2026-11-01", schoolOn: true,
+    tracks: [
+      track("cs188", "cs 188", "min", 60, "CS 188, COMPSCI 188"),
+      track("cs187", "cs 187", "min", 60, "CS 187, COMPSCI 187"),
+      track("data140", "DATA 140", "min", 60, "DATA 140, DATA C140, STAT C140"),
+      { ...track("jobs", "job apps", "count", 3), days: [1, 2, 3, 4, 5, 6, 0] },
+      track("read", "reading", "min", 20),
+    ],
+    ...extra,
+  };
+}
+const SCHOOL_ITEMS = [
+  { src: "gradescope", id: "gs-1", title: "Project 5", course: "CS 188", due: PT("2026-12-08"), url: "https://example.test/p5", done: false },
+  { src: "gradescope", id: "gs-2", title: "Homework 10", course: "CS 188", due: PT("2026-11-30"), url: "https://example.test/hw10", done: false },
+  { src: "gradescope", id: "gs-3", title: "[Ungraded] Homework 2 Practice Version", course: "CS 187", due: PT("2026-11-29"), done: false },
+  { src: "ed", id: "ed-1", title: "Homework 5", course: "COMPSCI C187 LEC 001", due: PT("2026-12-03"), url: "https://example.test/hw5", done: false },
+  { src: "canvas", id: "cv-1", title: "Lab 8: RNNs", course: "DMA'26", due: PT("2026-12-02"), url: "https://example.test/lab8" },
+];
+const EXAMS = [{ track: "cs188", title: "final exam", due: Date.UTC(2026, 11, 17, 20), time: "3pm", id: "exam:cs188:2026-12-17" }];
+
+/* ---------- harness ---------- */
+let server, base, browser;
+function chromePath() {
+  const dir = join(homedir(), "Library/Caches/ms-playwright");
+  const builds = existsSync(dir) ? readdirSync(dir).filter((d) => /^chromium-\d+$/.test(d)).sort().reverse() : [];
+  for (const b of builds) {
+    const p = join(dir, b, "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+    if (existsSync(p)) return p;
+  }
+  return undefined;
+}
+before(async () => {
+  server = createServer(async (req, res) => {
+    const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    const file = join(ROOT, path === "/" ? "index.html" : path);
+    let data;
+    try { data = await readFile(file); } catch { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { "content-type": TYPES[extname(file)] || "application/octet-stream" });
+    res.end(data);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${server.address().port}/`;
+  browser = await chromium.launch({ executablePath: chromePath() });
+});
+after(async () => { await browser?.close(); server?.close(); });
+
+/**
+ * Opens the app with a seeded state and fake APIs.
+ * `api` lets a test override answers: { school, chat, jobs }.
+ */
+async function open({ state = seedState(), at = NOW, api = {}, mac = false, dialogs = "accept" } = {}) {
+  const context = await browser.newContext({ timezoneId: TZ, viewport: { width: 420, height: 1100 } });
+  const page = await context.newPage();
+  const errors = [];
+  const calls = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const dialogsSeen = [];
+  page.on("dialog", (d) => { dialogsSeen.push(d.message()); return dialogs === "accept" ? d.accept() : d.dismiss(); });
+  const macMessages = [];
+  if (mac) {
+    await page.exposeFunction("__hopMac", (m) => { macMessages.push(m); });
+    await page.addInitScript(() => { window.webkit = { messageHandlers: { hop: { postMessage: (m) => window.__hopMac(JSON.parse(JSON.stringify(m))) } } }; });
+  }
+  page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });
+  await page.clock.setFixedTime(at);
+  await context.route("**/api/**", async (route) => {
+    const url = route.request().url();
+    const body = route.request().postDataJSON?.() || {};
+    calls.push({ url, body });
+    const json = (o, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(o) });
+    if (url.includes("/api/sync")) return json(body.op === "pull" ? { state: null } : { ok: true });
+    if (url.includes("/api/school")) {
+      const s = api.school || {};
+      if (body.op === "status") return json({ connected: { canvas: true, ed: true, gradescope: "" } });
+      return json({ items: s.items || SCHOOL_ITEMS, events: s.events || [], exams: s.exams || EXAMS, news: s.news || [], errors: {}, connected: { canvas: true, ed: true, gradescope: "" } });
+    }
+    if (url.includes("/api/chat")) return json(api.chat ? api.chat(body) : { reply: "ok", actions: [] });
+    if (url.includes("/api/jobs")) return json(api.jobs || { jobs: [{ id: "j1", company: "Acme", title: "Software Engineer Intern", url: "https://example.test/j1", terms: ["Spring 2027"], posted: NOW.getTime(), location: "Remote", coop: true, fit: true }], total: 1, fresh: 1, applied: 0, learned: true, summary: "" });
+    return json({});
+  });
+  await page.addInitScript(([key, s]) => {
+    if (!localStorage.getItem("hoptrack.seeded")) {
+      localStorage.setItem("hoptrack.v1", JSON.stringify(s));
+      localStorage.setItem("hoptrack.sync", JSON.stringify({ key: "test_key_test_key_test_key_test_key_0001", etag: null }));
+      localStorage.setItem("hoptrack.seeded", "1");
+    }
+  }, ["x", state]);
+  await page.goto(base);
+  await page.waitForSelector("#view .row");
+  const h = {
+    page, errors, calls, context, dialogsSeen, macMessages,
+    state: () => page.evaluate(() => JSON.parse(localStorage.getItem("hoptrack.v1"))),
+    sync: async () => { await page.evaluate(() => window.hopSchoolSync()); await page.waitForTimeout(250); },
+    subsShown: (id) => page.$$eval(`.row[data-row="${id}"] .nextsub .ntxt`, (els) => els.map((e) => e.textContent.trim())),
+    goDay: async (n) => { for (let i = 0; i < Math.abs(n); i++) await page.click(`[data-act="${n > 0 ? "day-next" : "day-prev"}"]`); },
+    today: () => page.click('[data-act="day-today"]').catch(() => {}),
+    text: (sel) => page.$eval(sel, (e) => e.textContent.replace(/\s+/g, " ").trim()),
+    close: () => context.close(),
+  };
+  return h;
+}
+
+/* ---------- tests ---------- */
+
+test("loads with no errors", async () => {
+  const a = await open();
+  assert.equal(await a.page.isVisible("text=daily"), true);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("school sync puts work under the right class and skips practice copies", async () => {
+  const a = await open();
+  await a.sync();
+  const s = await a.state();
+  const names = (id) => s.tracks.find((t) => t.id === id).subs.map((x) => x.text);
+  assert.deepEqual(names("cs188").sort(), ["Homework 10", "Project 5"]);
+  assert.deepEqual(names("cs187"), ["Homework 5"], "COMPSCI C187 should match cs 187");
+  assert.ok(!JSON.stringify(s).includes("Practice Version"));
+  const lab = (s.plan["2026-12-02"]?.tasks || []).find((x) => x.text === "Lab 8: RNNs");
+  assert.ok(lab, "a class with no track goes on its due day's misc list");
+  // syncing again doesn't duplicate anything
+  await a.sync();
+  const s2 = await a.state();
+  assert.equal(s2.tracks.find((t) => t.id === "cs188").subs.length, 2);
+  assert.equal(s2.plan["2026-12-02"].tasks.filter((x) => x.text === "Lab 8: RNNs").length, 1);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("subtasks only show on the days they belong to", async () => {
+  const a = await open();
+  await a.sync();
+  // sat 11/28: homework due mon shows; project due 12/8 (5 days early = 12/3) and hw5 due 12/3 (3 early = 11/30) don't
+  assert.deepEqual(await a.subsShown("cs188"), ["Homework 10"]);
+  assert.deepEqual(await a.subsShown("cs187"), []);
+  await a.goDay(2); // mon 11/30
+  assert.deepEqual(await a.subsShown("cs187"), ["Homework 5"]);
+  await a.goDay(3); // thu 12/3
+  assert.ok((await a.subsShown("cs188")).includes("Project 5"));
+  assert.ok(!(await a.subsShown("cs188")).includes("Homework 10"), "past due work doesn't follow you into future days");
+  await a.goDay(5); // tue 12/8, the due day
+  assert.ok((await a.subsShown("cs188")).includes("Project 5"));
+  await a.goDay(1); // wed 12/9
+  assert.ok(!(await a.subsShown("cs188")).includes("Project 5"));
+  await a.close();
+});
+
+test("a subtask you add yourself with no date shows every day", async () => {
+  const st = seedState();
+  st.tracks[0].subs.push({ id: "m1", text: "review notes", done: false, doneOn: null, due: null, src: "" });
+  const a = await open({ state: st });
+  assert.ok((await a.subsShown("cs188")).includes("review notes"));
+  await a.goDay(9);
+  assert.ok((await a.subsShown("cs188")).includes("review notes"));
+  await a.close();
+});
+
+test("overdue work shows on today only", async () => {
+  const a = await open({ api: { school: { items: [{ src: "gradescope", id: "gs-9", title: "Homework 9", course: "CS 188", due: PT("2026-11-27"), done: false }], exams: [] } } });
+  await a.sync();
+  assert.ok((await a.subsShown("cs188")).includes("Homework 9"));
+  await a.goDay(1);
+  assert.ok(!(await a.subsShown("cs188")).includes("Homework 9"));
+  await a.close();
+});
+
+test("reminders: new school work shows with real dates and the class", async () => {
+  const a = await open();
+  await a.sync();
+  const rows = await a.page.$$eval(".remrow", (els) => els.map((e) => e.textContent.replace(/\s+/g, " ").trim()));
+  const hw10 = rows.find((r) => r.includes("Homework 10"));
+  assert.ok(hw10, "homework 10 is in reminders");
+  assert.match(hw10, /mon 11\/30/);
+  assert.match(hw10, /cs 188/);
+  assert.ok(rows.some((r) => r.includes("Lab 8") && /DMA/.test(r)), "misc school work shows its class");
+  await a.close();
+});
+
+test("start early plans the work and it appears from that day", async () => {
+  const a = await open();
+  await a.sync();
+  const row = a.page.locator(".remrow", { hasText: "Project 5" });
+  await row.locator('[data-act="rem-plan"]').click();
+  const s = await a.state();
+  const p5 = s.tracks.find((t) => t.id === "cs188").subs.find((x) => x.text === "Project 5");
+  assert.equal(p5.planOn, "2026-12-05", "big work starts 3 days before the due date");
+  assert.equal(await a.page.locator(".remrow", { hasText: "Project 5" }).count(), 0, "planned work leaves the new list");
+  await a.goDay(6); // fri 12/4: not yet (plan overrides the 5-day lead)
+  assert.ok(!(await a.subsShown("cs188")).includes("Project 5"));
+  await a.goDay(1); // sat 12/5
+  assert.ok((await a.subsShown("cs188")).includes("Project 5"));
+  await a.close();
+});
+
+test("skip removes school work and it doesn't come back", async () => {
+  const a = await open();
+  await a.sync();
+  await a.page.locator(".remrow", { hasText: "Homework 5" }).locator('[data-act="rem-skip"]').click();
+  await a.sync();
+  const s = await a.state();
+  assert.ok(!s.tracks.find((t) => t.id === "cs187").subs.some((x) => x.text === "Homework 5"));
+  await a.close();
+});
+
+test("bunny can plan, move a due date, and the move survives syncing", async () => {
+  let ids = {};
+  const a = await open({
+    api: {
+      chat: (body) => {
+        const items = body.context.items;
+        ids.hw10 = items.find((x) => x.title === "Homework 10")?.id;
+        ids.p5 = items.find((x) => x.title === "Project 5")?.id;
+        return { reply: "done", actions: [
+          { type: "edit_item", item_id: ids.hw10, new_title: "", new_due_date: "", plan_on: "2026-11-29", mark_done: false, remove: false },
+          { type: "edit_item", item_id: ids.p5, new_title: "", new_due_date: "2026-12-10", plan_on: "", mark_done: false, remove: false },
+        ] };
+      },
+    },
+  });
+  await a.sync();
+  await a.page.click('[data-tab="goals"]');
+  await a.page.fill("#chatIn", "do homework 10 tuesday and project 5 got pushed to the 10th");
+  await a.page.keyboard.press("Enter");
+  await a.page.waitForFunction(() => JSON.parse(localStorage.getItem("hoptrack.v1")).chat.some((m) => m.role === "assistant"));
+  const sent = a.calls.find((c) => c.url.includes("/api/chat")).body.context;
+  assert.ok(sent.items.length >= 3, "bunny sees the deadlines");
+  assert.ok(ids.hw10 && ids.p5);
+  await a.sync();
+  const s = await a.state();
+  const subs = s.tracks.find((t) => t.id === "cs188").subs;
+  assert.equal(subs.find((x) => x.id === ids.hw10).planOn, "2026-11-29");
+  const p5 = subs.find((x) => x.id === ids.p5);
+  assert.equal(new Date(p5.due).toLocaleDateString("en-CA", { timeZone: TZ }), "2026-12-10", "sync doesn't undo a due date you moved");
+  await a.page.click('[data-tab="today"]');
+  assert.ok(!(await a.subsShown("cs188")).includes("Homework 10"), "planned for sunday, so not on today");
+  await a.close();
+});
+
+test("gradescope submission checks work off", async () => {
+  const a = await open();
+  await a.sync();
+  const account = `<a class="courseBox" href="/courses/77"><h3 class="courseBox--shortname">CS 188</h3></a>`;
+  const course = `<table><tr role="row"><th class="table--primaryLink"><a href="/courses/77/assignments/555/submissions/1">Homework 10</a></th>
+    <td><div class="submissionStatus--text">Submitted</div></td><td><time class="submissionTimeChart--dueDate" datetime="2026-11-30 23:59:00 -0800">Nov 30</time></td></tr></table>`;
+  await a.page.evaluate(([acc, c]) => window.hopGsPages({ ok: true, account: acc, courses: [{ id: "77", html: c }] }), [account, course]);
+  const s = await a.state();
+  const hw = s.tracks.find((t) => t.id === "cs188").subs.find((x) => x.text === "Homework 10");
+  assert.equal(hw.done, true);
+  assert.match(s.gsInfo, /1 classes, 1 assignments, 1 due soon/);
+  await a.close();
+});
+
+test("this week cards show which class", async () => {
+  const a = await open();
+  await a.sync();
+  const cards = await a.page.$$eval(".duecard", (els) => els.map((e) => e.textContent.replace(/\s+/g, " ").trim()));
+  assert.ok(cards.some((c) => c.includes("Homework 10") && c.includes("cs 188")));
+  assert.ok(cards.some((c) => c.includes("Lab 8") && c.includes("DMA")));
+  await a.close();
+});
+
+test("exam reminders appear 10 days before a final, not earlier", async () => {
+  const early = await open({ at: new Date("2026-12-06T10:00:00-08:00") });
+  await early.sync();
+  assert.equal(await early.page.locator(".remrow.pin", { hasText: "final exam" }).count(), 0);
+  await early.close();
+  const a = await open({ at: new Date("2026-12-08T10:00:00-08:00") });
+  await a.sync();
+  const pin = await a.text(".remrow.pin");
+  assert.match(pin, /cs 188 final exam/);
+  assert.match(pin, /thu 12\/17/);
+  await a.close();
+});
+
+test("manual reminder shows inside its window and 'got it' clears it", async () => {
+  const a = await open();
+  await a.page.click('[data-act="rem-add"]');
+  await a.page.fill('[data-rem="text"]', "spring registration opens");
+  await a.page.fill('[data-rem="on"]', "2026-12-05");
+  await a.page.click('[data-act="rem-save"]');
+  assert.match(await a.text(".remrow.pin"), /spring registration opens/);
+  await a.page.click('[data-act="pin-done"]');
+  assert.equal(await a.page.locator(".remrow.pin").count(), 0);
+  await a.close();
+});
+
+test("+ new daily adds a track you can name", async () => {
+  const a = await open();
+  await a.page.click('[data-act="newdaily"]');
+  const input = a.page.locator("input.rename-inline");
+  await input.waitFor();
+  await input.fill("dma");
+  await input.press("Enter");
+  const s = await a.state();
+  assert.ok(s.tracks.some((t) => t.name === "dma"));
+  assert.ok(await a.page.isVisible('.row:has-text("dma")'));
+  await a.close();
+});
+
+test("drag reorders daily tracks", async () => {
+  const a = await open();
+  await a.page.dragAndDrop('.row[data-row="read"] .name', '.row[data-row="cs188"] .name', { targetPosition: { x: 5, y: 2 } });
+  const order = (await a.state()).tracks.map((t) => t.id);
+  assert.equal(order[0], "read", `reading should move to the top, got ${order}`);
+  await a.close();
+});
+
+test("drag reorders subtasks in the collapsed row", async () => {
+  const st = seedState();
+  st.tracks[0].subs.push({ id: "a", text: "first", done: false }, { id: "b", text: "second", done: false });
+  const a = await open({ state: st });
+  await a.page.dragAndDrop('.nextsub[data-sid="b"]', '.nextsub[data-sid="a"]', { targetPosition: { x: 5, y: 2 } });
+  const subs = (await a.state()).tracks[0].subs.map((x) => x.text);
+  assert.deepEqual(subs, ["second", "first"]);
+  await a.close();
+});
+
+test("renaming DATA 140 sticks after reload", async () => {
+  const a = await open();
+  await a.page.click('.row[data-row="data140"] [data-act="rename"]');
+  const input = a.page.locator('input[data-rename="data140"]');
+  await input.fill("Data 140");
+  await input.press("Enter");
+  await a.page.reload();
+  await a.page.waitForSelector("#view .row");
+  assert.equal((await a.state()).tracks.find((t) => t.id === "data140").name, "Data 140");
+  await a.close();
+});
+
+test("job finder: applied adds one to job apps", async () => {
+  const a = await open();
+  await a.page.click('.row[data-row="jobs"] [data-act="open"]');
+  await a.page.waitForSelector(".jobfind li");
+  await a.page.click('[data-act="finder-applied"]');
+  const s = await a.state();
+  assert.equal(s.log["2026-11-28"].jobs, 1);
+  assert.equal(await a.page.locator(".jobfind li").count(), 0);
+  assert.ok(a.calls.some((c) => c.url.includes("/api/jobs") && c.body.op === "applied"));
+  await a.close();
+});
+
+test("reading: book and page progress", async () => {
+  const a = await open();
+  await a.page.click('.row[data-row="read"] [data-act="open"]');
+  await a.page.fill('[data-book="title"]', "dune");
+  await a.page.locator('[data-book="title"]').press("Tab");
+  await a.page.fill('[data-book="page"]', "140");
+  await a.page.locator('[data-book="page"]').press("Tab");
+  await a.page.fill('[data-book="total"]', "320");
+  await a.page.locator('[data-book="total"]').press("Tab");
+  const s = await a.state();
+  assert.deepEqual([s.book.title, s.book.page, s.book.total], ["dune", 140, 320]);
+  await a.page.click('.row[data-row="read"] [data-act="open"]'); // close the panel to see the row
+  assert.match(await a.text('.row[data-row="read"] .bookline'), /dune.*p\. 140 of 320/);
+  await a.close();
+});
+
+test("end of day wrap shows in the evening and moves misc to tomorrow", async () => {
+  const st = seedState({ plan: { "2026-11-28": { targets: {}, tasks: [{ id: "t1", text: "laundry", done: false }] } } });
+  const morning = await open({ state: st });
+  assert.equal(await morning.page.locator('[data-act="wrap-open"]').count(), 0);
+  await morning.close();
+  const a = await open({ state: st, at: new Date("2026-11-28T19:00:00-08:00") });
+  await a.page.click('[data-act="wrap-open"]');
+  assert.match(await a.text(".post.wrap"), /moving to tomorrow: laundry/);
+  await a.page.click('[data-act="wrap-close"]');
+  const s = await a.state();
+  assert.ok(s.plan["2026-11-29"].tasks.some((x) => x.text === "laundry"));
+  await a.close();
+});
+
+test("every tab renders without errors", async () => {
+  const a = await open();
+  await a.sync();
+  for (const tab of ["journal", "goals", "stats", "me", "today"]) {
+    await a.page.click(`[data-tab="${tab}"]`);
+    await a.page.waitForTimeout(80);
+  }
+  await a.page.click('[data-tab="edit"]');
+  await a.page.waitForTimeout(80);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("due times show when work isn't due at midnight, and earlier-today counts as missed", async () => {
+  const a = await open({ api: { school: { exams: [], items: [
+    { src: "gradescope", id: "gs-t1", title: "Quiz 3", course: "CS 188", due: PT("2026-11-28", 9, 0), done: false },
+    { src: "gradescope", id: "gs-t2", title: "Lab 4", course: "CS 188", due: PT("2026-11-30", 17, 0), done: false },
+  ] } } });
+  await a.sync();
+  // dismiss the "new" triage so the timing rules show
+  for (const t of ["Quiz 3", "Lab 4"]) await a.page.locator(".remrow", { hasText: t }).locator('[data-act="rem-keep"], [data-act="rem-today"]').first().click();
+  const rows = await a.page.$$eval(".remrow", (els) => els.map((e) => e.textContent.replace(/\s+/g, " ").trim()));
+  assert.ok(rows.some((r) => r.includes("Quiz 3") && /missed/.test(r) && /9am/.test(r)), `9am today is already missed at 10am: ${rows}`);
+  const cards = await a.page.$$eval(".duecard", (els) => els.map((e) => e.textContent.replace(/\s+/g, " ").trim()));
+  assert.ok(cards.some((c) => c.includes("Lab 4") && /mon 11\/30, 5pm/.test(c)), `due time on this week: ${cards}`);
+  await a.close();
+});
+
+test("bunny chat is open by default on a new device", async () => {
+  const a = await open();
+  await a.page.click('[data-tab="goals"]');
+  assert.ok(await a.page.isVisible("#chatIn"));
+  await a.close();
+});
+
+test("job finder shows how long ago each role was posted", async () => {
+  const a = await open({ api: { jobs: { jobs: [
+    { id: "n1", company: "Fresh Co", title: "Software Engineer Intern", url: "https://example.test/1", posted: NOW.getTime() - 2 * 3600e3, location: "Remote" },
+    { id: "n2", company: "Older Co", title: "Data Science Intern", url: "https://example.test/2", posted: NOW.getTime() - 9 * 864e5, location: "Remote" },
+  ], total: 2, fresh: 1, applied: 0, learned: true, summary: "" } } });
+  await a.page.click('.row[data-row="jobs"] [data-act="open"]');
+  await a.page.waitForSelector(".jobfind li");
+  const ages = await a.page.$$eval(".jage", (els) => els.map((e) => [e.textContent, e.classList.contains("new")]));
+  assert.deepEqual(ages, [["2h ago", true], ["9d ago", false]]);
+  await a.close();
+});
+
+test("a deadline always shows on its due day, even if planned later or the class is skipped", async () => {
+  const st = seedState({ plan: { "2026-11-30": { targets: { cs188: 0 }, tasks: [] } } }); // cs 188 skipped on mon
+  st.tracks[0].days = [2, 4]; // and normally only tue/thu
+  st.tracks[0].subs.push({ id: "d1", text: "Homework 11", due: PT("2026-11-30", 17, 0), planOn: "2026-12-05", done: false, ext: "cs188:homework11" });
+  const a = await open({ state: st });
+  await a.goDay(2); // mon 11/30
+  assert.ok(await a.page.isVisible('.row[data-row="cs188"]'), "class comes back on the due day");
+  assert.ok((await a.subsShown("cs188")).includes("Homework 11"));
+  await a.close();
+});
+
+test("due within a day can't be dismissed, only finished", async () => {
+  const st = seedState();
+  st.tracks[0].subs.push({ id: "d2", text: "Homework 12", due: PT("2026-11-28", 22, 0), done: false, snooze: "2026-11-28", headsUp: true });
+  const a = await open({ state: st });
+  const row = a.page.locator(".remrow", { hasText: "Homework 12" });
+  assert.match(await row.textContent(), /due soon/);
+  assert.match(await row.textContent(), /10pm/);
+  assert.equal(await row.locator('[data-act="rem-ok"], [data-act="rem-later"], [data-act="rem-skip"]').count(), 0);
+  await row.locator('[data-act="rem-done"]').click();
+  assert.equal(await a.page.locator(".remrow", { hasText: "Homework 12" }).count(), 0);
+  await a.close();
+});
+
+test("dropping work with a deadline asks first", async () => {
+  const a = await open({ dialogs: "dismiss" });
+  await a.sync();
+  await a.page.locator(".remrow", { hasText: "Homework 5" }).locator('[data-act="rem-skip"]').click();
+  assert.match(a.dialogsSeen[0] || "", /stop tracking "Homework 5"/);
+  const s = await a.state();
+  assert.ok(s.tracks.find((t) => t.id === "cs187").subs.some((x) => x.text === "Homework 5"), "saying no keeps it");
+  await a.close();
+});
+
+test("mac app gets deadline alerts a day and 3 hours before", async () => {
+  const a = await open({ mac: true });
+  await a.sync();
+  await a.page.waitForTimeout(200);
+  const sched = a.macMessages.filter((m) => m.schedule && String(m.schedule.id).startsWith("due:")).map((m) => m.schedule);
+  const hw10 = sched.filter((x) => /Homework 10/.test(x.title));
+  assert.equal(hw10.length, 2, JSON.stringify(sched.map((x) => x.title)));
+  assert.equal(hw10.find((x) => x.id.endsWith(":24")).at, PT("2026-11-30") - 24 * 3600e3);
+  assert.equal(hw10.find((x) => x.id.endsWith(":3")).at, PT("2026-11-30") - 3 * 3600e3);
+  // finishing it cancels the alerts
+  const s = await a.state();
+  const id = s.tracks.find((t) => t.id === "cs188").subs.find((x) => x.text === "Homework 10").id;
+  await a.page.locator(".remrow", { hasText: "Homework 10" }).locator('[data-act="rem-today"]').click();
+  await a.page.click(`.row[data-row="cs188"] [data-act="sub-check"][data-sid="${id}"]`);
+  await a.page.waitForTimeout(200);
+  assert.ok(a.macMessages.some((m) => m.cancel === `due:${id}:24`));
+  await a.close();
+});
+
+test("every track has a timer; on a subtask track it logs focus without changing the count", async () => {
+  const st = seedState({ pomo: { on: false } });
+  st.tracks.push({ ...track("leet", "leetcode", "subs", 1), subs: [{ id: "h", text: "hashing", done: false }] });
+  const a = await open({ state: st });
+  for (const id of ["cs188", "jobs", "leet"]) assert.equal(await a.page.locator(`.row[data-row="${id}"] [data-act="play"]`).count(), 1, `${id} has a play button`);
+  await a.page.click('.row[data-row="leet"] [data-act="play"]');
+  assert.equal((await a.state()).running.id, "leet");
+  await a.page.clock.setFixedTime(new Date(NOW.getTime() + 10 * 60e3));
+  await a.page.click('.row[data-row="leet"] [data-act="play"]');
+  const s = await a.state();
+  assert.equal(s.running, null);
+  assert.equal(Math.round(s.focusLog["2026-11-28"].leet), 10);
+  assert.equal((s.log["2026-11-28"] || {}).leet, undefined, "subtask count untouched");
+  await a.close();
+});
+
+test("an open track doesn't list its subtasks twice", async () => {
+  const st = seedState();
+  st.tracks[0].subs.push({ id: "x1", text: "review notes", done: false });
+  const a = await open({ state: st });
+  await a.page.click('.row[data-row="cs188"] [data-act="open"]');
+  assert.equal(await a.page.locator("text=review notes").count(), 1);
+  await a.close();
+});
+
+test("two assignments with the same name stay separate (a weekly lab)", async () => {
+  const a = await open({ api: { school: { exams: [], items: [
+    { src: "canvas", id: "c1", title: "Lab", course: "CS 188", due: PT("2026-11-30"), done: false },
+    { src: "canvas", id: "c2", title: "Lab", course: "CS 188", due: PT("2026-12-07"), done: false },
+    { src: "gradescope", id: "g1", title: "Lab", course: "CS 188", due: PT("2026-11-30"), done: true },
+  ] } } });
+  await a.sync();
+  const labs = (await a.state()).tracks[0].subs.filter((x) => x.text === "Lab");
+  assert.equal(labs.length, 1, "the submitted week isn't added, the other week is");
+  assert.equal(new Date(labs[0].due).toLocaleDateString("en-CA", { timeZone: TZ }), "2026-12-07");
+  await a.close();
+});
+
+test("an extension moves a class-without-a-track to-do to its new day", async () => {
+  const items = [{ src: "canvas", id: "m1", title: "Essay", course: "UGBA 10", due: PT("2026-12-01"), done: false }];
+  const a = await open({ api: { school: { exams: [], items } } });
+  await a.sync();
+  items[0].due = PT("2026-12-04", 17, 0);
+  await a.sync();
+  const s = await a.state();
+  assert.ok(!(s.plan["2026-12-01"]?.tasks || []).some((x) => x.text === "Essay"));
+  const moved = (s.plan["2026-12-04"]?.tasks || []).filter((x) => x.text === "Essay");
+  assert.equal(moved.length, 1);
+  assert.equal(moved[0].due, PT("2026-12-04", 17, 0));
+  await a.close();
+});
+
+test("goodnight never moves a to-do with a deadline off its day", async () => {
+  const st = seedState({ plan: { "2026-11-28": { targets: {}, tasks: [
+    { id: "t1", text: "laundry", done: false },
+    { id: "t2", text: "form due tonight", done: false, due: PT("2026-11-28", 21, 0) },
+  ] } } });
+  const a = await open({ state: st, at: new Date("2026-11-28T18:00:00-08:00") });
+  await a.page.click('[data-act="wrap-open"]');
+  await a.page.click('[data-act="wrap-close"]');
+  const s = await a.state();
+  assert.ok(s.plan["2026-11-28"].tasks.some((x) => x.text === "form due tonight"));
+  assert.ok(s.plan["2026-11-29"].tasks.some((x) => x.text === "laundry"));
+  await a.close();
+});
+
+test("'got it' on an exam hides it until the day before, then it can't be dismissed", async () => {
+  const st = seedState({ reminders: [{ id: "r1", text: "cs 188 final exam", on: "2026-12-04", early: 10, done: false }] });
+  const a = await open({ state: st });
+  await a.page.click('[data-act="pin-done"]');
+  assert.equal(await a.page.locator(".remrow.pin").count(), 0);
+  await a.close();
+  const b = await open({ state: { ...st, reminders: [{ ...st.reminders[0], seen: true }] }, at: new Date("2026-12-03T09:00:00-08:00") });
+  assert.match(await b.text(".remrow.pin"), /cs 188 final exam/);
+  assert.equal(await b.page.locator('.remrow.pin [data-act="pin-done"]').count(), 0);
+  await b.close();
+});
+
+test("the night before a deadline, its class shows even on an off day", async () => {
+  const st = seedState();
+  st.tracks[0].days = [1, 2, 3, 4, 5]; // cs 188 off on weekends
+  st.tracks[0].subs.push({ id: "n1", text: "Homework 13", due: PT("2026-11-29", 8, 0), done: false });
+  const a = await open({ state: st, at: new Date("2026-11-28T21:00:00-08:00") });
+  assert.ok(await a.page.isVisible('.row[data-row="cs188"]'));
+  assert.ok((await a.subsShown("cs188")).includes("Homework 13"));
+  await a.close();
+});
+
+test("a track called reading doesn't grab a class named Reading & Composition", async () => {
+  const a = await open({ api: { school: { exams: [], items: [{ src: "canvas", id: "r1", title: "Draft 1", course: "Reading & Composition R1B", due: PT("2026-11-30"), done: false }] } } });
+  await a.sync();
+  const s = await a.state();
+  assert.ok(!s.tracks.find((t) => t.id === "read").subs.length);
+  assert.ok((s.plan["2026-11-30"]?.tasks || []).some((x) => x.text === "Draft 1"));
+  await a.close();
+});
+
+test("planning past the deadline lands on the due day instead", async () => {
+  const a = await open();
+  await a.sync();
+  const s0 = await a.state();
+  const id = s0.tracks.find((t) => t.id === "cs188").subs.find((x) => x.text === "Homework 10").id;
+  await a.page.evaluate((sid) => { const b = document.createElement("button"); b.dataset.act = "rem-plan"; b.dataset.sid = sid; b.dataset.day = "2026-12-05"; document.body.appendChild(b); b.click(); }, id);
+  const s = await a.state();
+  assert.equal(s.tracks.find((t) => t.id === "cs188").subs.find((x) => x.id === id).planOn, "2026-11-30");
+  await a.close();
+});
+
+test("mini mode is short, shows the tabs, and a tab opens the full view", async () => {
+  const a = await open();
+  const full = await a.page.$eval("#card", (e) => e.getBoundingClientRect().height);
+  await a.page.click("#miniBtn");
+  assert.ok(await a.page.$eval("body", (b) => b.classList.contains("mini")));
+  const mini = await a.page.$eval("#card", (e) => e.getBoundingClientRect().height);
+  assert.ok(mini < full / 2, `mini card should be much shorter (${mini} vs ${full})`);
+  assert.ok(await a.page.isVisible('#tabs [data-tab="goals"]'));
+  await a.page.click('#tabs [data-tab="goals"]');
+  assert.ok(!(await a.page.$eval("body", (b) => b.classList.contains("mini"))));
+  assert.ok(await a.page.isVisible("#chatIn"));
+  await a.close();
+});
+
+test("mac mini mode doesn't keep the card full height", async () => {
+  const a = await open({ mac: true });
+  await a.page.evaluate(() => document.documentElement.classList.add("mac"));
+  await a.page.click("#miniBtn");
+  const h = await a.page.$eval("#card", (e) => e.getBoundingClientRect().height);
+  const vh = await a.page.evaluate(() => innerHeight);
+  assert.ok(h < vh * 0.6, `card ${h} should be well under the window ${vh}`);
+  assert.ok(a.macMessages.some((m) => m.mini === true));
+  await a.close();
+});
