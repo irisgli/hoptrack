@@ -615,13 +615,36 @@ test("mini mode is short, shows the tabs, and a tab opens the full view", async 
   await a.close();
 });
 
-test("mac mini mode doesn't keep the card full height", async () => {
+test("mac mini mode: the card fills the window and the content height the app measures is small", async () => {
   const a = await open({ mac: true });
   await a.page.evaluate(() => document.documentElement.classList.add("mac"));
   await a.page.click("#miniBtn");
-  const h = await a.page.$eval("#card", (e) => e.getBoundingClientRect().height);
+  // same expression the Mac app runs to size the mini window
+  const measured = await a.page.evaluate(() => { const c = document.querySelector(".card"), f = c.querySelector("footer"); return Math.ceil(f.getBoundingClientRect().bottom + window.scrollY + parseFloat(getComputedStyle(c).paddingBottom)); });
   const vh = await a.page.evaluate(() => innerHeight);
-  assert.ok(h < vh * 0.6, `card ${h} should be well under the window ${vh}`);
+  assert.ok(measured < 400, `mini window would be ${measured}px tall`);
+  const card = await a.page.$eval("#card", (e) => e.getBoundingClientRect().height);
+  assert.ok(card >= vh - 1, "card reaches the bottom of the window, so no band");
   assert.ok(a.macMessages.some((m) => m.mini === true));
+  await a.close();
+});
+
+test("switching to mini after scrolling down still shows the card", async () => {
+  const a = await open();
+  await a.page.setViewportSize({ width: 420, height: 500 });
+  await a.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  assert.ok(await a.page.evaluate(() => scrollY) > 100);
+  await a.page.evaluate(() => document.querySelector("#miniBtn").click());
+  const top = await a.page.$eval("#card", (e) => e.getBoundingClientRect().top);
+  assert.ok(top >= 0 && top < 100, `card should be in view, top was ${top}`);
+  await a.close();
+});
+
+test("mac mini mode has no band of background under the card", async () => {
+  const a = await open({ mac: true });
+  await a.page.evaluate(() => document.documentElement.classList.add("mac"));
+  await a.page.click("#miniBtn");
+  const [body, card] = await a.page.evaluate(() => [getComputedStyle(document.body).backgroundColor, getComputedStyle(document.querySelector("#card")).backgroundColor]);
+  assert.equal(body, card, "the space under the card is the card's color");
   await a.close();
 });

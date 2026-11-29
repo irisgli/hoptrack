@@ -312,7 +312,7 @@ body.mini .big.clock { font-size: 44px; }
 body.mini .mini-next { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 10px; font-size: 17px; font-weight: 700; }
 body.mini .bar { margin-top: 8px; }
 body.mini .theme-name { display: none; }
-html.mac body.mini .card { width: 100%; padding-top: 28px; min-height: 0; }
+html.mac body.mini .card { width: 100%; padding-top: 28px; }
 
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px); background: var(--btn); color: var(--btn-ink);
   padding: 4px 16px 6px; border-radius: 999px; font-weight: 700; font-size: 17px; opacity: 0; transition: .3s; pointer-events: none; z-index: 10; }
@@ -866,3 +866,6 @@ button.pdate:hover { opacity: 1; text-decoration: underline; }
 .nextsub[draggable="true"] { cursor: grab; }
 .jage { flex: none; font-size: 13px; font-weight: 700; opacity: .55; }
 .jage.new { opacity: 1; color: var(--btn); }
+/* mac app: whatever space is left under the card matches the card, so there's never a band */
+html.mac:not([data-theme="glass"]), html.mac:not([data-theme="glass"]) body { background: var(--card); }
+html.mac:not([data-theme="glass"]) .blobs { display: none; }

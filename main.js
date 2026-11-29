@@ -2408,6 +2408,7 @@
 
   function setMini(m) {
     document.body.classList.toggle("mini", m);
+    window.scrollTo(0, 0); // otherwise a page scrolled down shows an empty window once it gets small
     if (!popped) { S.mini = m; save(); }
     if (mac) mac.postMessage({ mini: m });
   }

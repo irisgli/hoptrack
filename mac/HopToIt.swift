@@ -160,6 +160,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     registerHotKey()
     setupNotifications()
     show()
+    // if the page ever comes up empty, load it again
+    Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+      guard let self = self, !self.web.isLoading else { return }
+      self.web.evaluateJavaScript("!!(document.querySelector('#card') && document.querySelector('#card').offsetHeight > 0)") { r, err in
+        if err != nil || (r as? Bool) != true { self.reload() }
+      }
+    }
     // keep school deadlines fresh even while the window is hidden
     Timer.scheduledTimer(withTimeInterval: 5 * 60, repeats: true) { [weak self] _ in
       self?.web.evaluateJavaScript("window.hopSchoolSync && window.hopSchoolSync()")
@@ -358,7 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     isMini = mini
     let top = window.frame.maxY
     if mini {
-      web.evaluateJavaScript("Math.ceil(document.querySelector('.card').getBoundingClientRect().height + 48)") { [weak self] h, _ in
+      web.evaluateJavaScript("(() => { const c = document.querySelector('.card'), f = c.querySelector('footer'); return Math.ceil(f.getBoundingClientRect().bottom + window.scrollY + parseFloat(getComputedStyle(c).paddingBottom)); })()") { [weak self] h, _ in
         guard let self = self else { return }
         let height = max(170, (h as? NSNumber).map { CGFloat(truncating: $0) } ?? 220)
         self.resize(width: 330, height: height, top: top)
@@ -403,6 +410,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
       window.isOpaque = !isGlass
     }
   }
+
+  // macOS can stop the web view's process (memory pressure, sleep); without this the window stays blank
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { reload() }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
     let html = "<html style='font:600 14px -apple-system;color:#8a8794;display:grid;place-items:center;height:100%'><body>No connection yet. Trying again...</body></html>"
