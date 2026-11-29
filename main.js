@@ -1515,7 +1515,7 @@
     const k = wrapDay(), h = new Date().getHours();
     if (!(wrapOpen || ((h >= 21 || h < 5) && S.wrapShut !== k))) return "";
     // a note saved cut off mid-thought (ending on "that:") gets asked again
-    const f = wrapFacts(k), note = /[.!?)"']$/.test(String(S.wraps[k] || "").trim()) ? S.wraps[k] : null;
+    const f = wrapFacts(k), note = /[:;,]$/.test(String(S.wraps[k] || "").trim()) ? null : S.wraps[k];
     const done = [...f.exams, ...f.subs, ...f.todos, ...f.lc.names];
     const vs = f.avg >= 10 ? Math.round((f.focus / f.avg - 1) * 100) : null;
     if (!note && wrapAsked !== k && cloud.key) { wrapAsked = k; setTimeout(wrapNote, 0); }
