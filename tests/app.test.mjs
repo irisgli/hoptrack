@@ -981,7 +981,7 @@ test("job updates from the inbox: new applications count, stages move forward, e
   ];
   const st = seedState({ jobs: [{ id: "g", company: "Globex", stage: "applied", added: 1, updated: 1 }, { id: "h", company: "Hooli", stage: "interview", added: 1, updated: 1 }] });
   const a = await open({ state: st, api: { jobs: { updates } } });
-  await a.page.waitForTimeout(6800);
+  await a.page.waitForFunction(() => JSON.parse(localStorage.getItem("hoptrack.v1")).jobs.some((j) => j.company === "Acme"), null, { timeout: 20000 });
   let s = await a.state();
   const stage = (c) => (s.jobs.find((j) => j.company === c) || {}).stage;
   assert.deepEqual([stage("Acme"), stage("Globex"), stage("Initech"), stage("Hooli")], ["applied", "oa", "applied", "interview"]);
@@ -1156,5 +1156,68 @@ test("class labels: Canvas's DMA shows as DATA 144, and any label can be renamed
   const s = await a.state();
   assert.deepEqual(s.courseNames, { dma: "DATA 144", englishr1a: "R1A" });
   assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("timer on the wrong track: switch it from the header and the time moves with it", async () => {
+  const st = seedState({ pomo: { on: false } });
+  st.tracks.push({ ...track("leet", "leetcode", "subs", 2), subs: [{ id: "h", text: "hashing", done: false }] });
+  const a = await open({ state: st });
+  await a.page.click('.row[data-row="cs188"] [data-act="play"]');
+  await a.page.clock.setFixedTime(new Date(NOW.getTime() + 12 * 60e3));
+  await a.page.click("#subLabel .swapname");
+  await a.page.click('.swaplist [data-act="timer-to"][data-id="leet"]');
+  assert.equal((await a.state()).running.id, "leet");
+  assert.match(await a.text("#subLabel"), /leetcode/);
+  await a.page.click('[data-act="stop"]');
+  const s = await a.state();
+  assert.equal(Math.round(s.focusLog["2026-11-28"].leet), 12, "the 12 minutes count for leetcode");
+  assert.equal((s.log["2026-11-28"] || {}).cs188, undefined, "nothing logged to cs 188");
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("bunny can switch the running timer to another track", async () => {
+  const st = seedState({ pomo: { on: false } });
+  st.tracks.push({ ...track("leet", "leetcode", "subs", 2), subs: [] });
+  let sent;
+  const a = await open({ state: st, api: { chat: (body) => { sent = body.context; return { reply: "switched", actions: [{ type: "switch_timer", track_id: "leet" }] }; } } });
+  await a.page.click('.row[data-row="cs188"] [data-act="play"]');
+  const start = (await a.state()).running.start;
+  await a.page.click('[data-tab="goals"]');
+  await a.page.fill("#chatIn", "my timer is on cs188 but i'm doing leetcode");
+  await a.page.keyboard.press("Enter");
+  await a.page.waitForFunction(() => JSON.parse(localStorage.getItem("hoptrack.v1")).running?.id === "leet");
+  assert.equal(sent.timer.track_id, "cs188", "bunny is told what the timer is on");
+  assert.equal((await a.state()).running.start, start, "keeps the time already on it");
+  await a.close();
+});
+
+test("'later' on a subtask pushes it to a day you pick, never past its due day", async () => {
+  const st = seedState();
+  st.tracks[0].subs = [
+    { id: "p5", text: "Project 5", due: PT("2026-12-04"), done: false },
+    { id: "hw", text: "Homework 9", due: PT("2026-11-28", 17, 0), done: false },
+  ];
+  const a = await open({ state: st });
+  await a.page.click('.row[data-row="cs188"] [data-act="open"]');
+  await a.page.hover('.panel .item:has([data-act="later"][data-sid="p5"])');
+  await a.page.click('.panel [data-act="later"][data-sid="p5"]');
+  const lim = await a.page.$eval('body > input[type="date"]', (i) => [i.min, i.max]);
+  assert.deepEqual(lim, ["2026-11-29", "2026-12-04"], "from tomorrow up to the due day");
+  await a.page.evaluate(() => { const i = document.querySelector('body > input[type="date"]'); i.value = "2026-12-02"; i.dispatchEvent(new Event("change")); });
+  let s = await a.state();
+  assert.equal(s.tracks[0].subs.find((x) => x.id === "p5").planOn, "2026-12-02");
+  assert.equal(await a.page.locator('.panel [data-act="later"][data-sid="p5"]').count(), 0, "gone from today");
+  await a.goDay(4);
+  assert.ok((await a.subsShown("cs188")).includes("Project 5"), "shows up on the day you picked");
+  await a.today();
+  await a.page.click('.row[data-row="cs188"] [data-act="open"]').catch(() => {});
+  await a.page.hover('.panel .item:has([data-act="later"][data-sid="hw"])');
+  await a.page.click('.panel [data-act="later"][data-sid="hw"]');
+  assert.match(await a.text(".toast"), /due today, 5pm/);
+  assert.equal(await a.page.locator('body > input[type="date"]').count(), 0, "no picker for something due today");
+  s = await a.state();
+  assert.equal(s.tracks[0].subs.find((x) => x.id === "hw").planOn, undefined);
   await a.close();
 });

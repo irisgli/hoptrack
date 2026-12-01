@@ -356,6 +356,7 @@
   }
 
   /* timer */
+  let swapOpen = false;
   function stopTimer() {
     if (!S.running) return;
     if (S.running.paused != null) { S.running.start = Date.now() - S.running.paused; }
@@ -377,6 +378,16 @@
     S.running = { id, start: Date.now() };
     if (S.pomo.on) S.running.dur = S.pomo.focus * 60e3;
     save();
+  }
+  /** Moves the running session (and the time already on it) to another track. */
+  function switchTimer(id) {
+    const t = S.tracks.find((x) => x.id === id);
+    if (!t) return false;
+    swapOpen = false;
+    if (!S.running) { startFocus(id); return true; }
+    S.running.id = id;
+    save();
+    return true;
   }
   function pauseResume() {
     const r = S.running;
@@ -495,11 +506,12 @@
       const r = S.running;
       big.textContent = r.dur ? clock(Math.max(0, r.dur - elapsedMs()) + 999) : clock(elapsedMs());
       big.classList.add("clock");
-      $("#subLabel").textContent = r.dur ? `${run.name} · focus` : run.name;
+      $("#subLabel").innerHTML = `<button class="swapname" data-act="timer-swap" aria-expanded="${swapOpen}" title="timing the wrong thing? switch it">${esc(run.name)}${I.car}</button>${r.dur ? " · focus" : ""}`;
       if (r.dur) $("#dots").innerHTML = sessionDots(true);
       pc.innerHTML = `<button class="rb solid" data-act="pause" aria-label="${r.paused != null ? "resume" : "pause"}">${r.paused != null ? I.play : I.pause}</button>`
         + (r.dur ? `<button class="rb" data-act="skip-focus" aria-label="finish this session now">${I.skip}</button>` : "")
         + `<button class="rb" data-act="stop" aria-label="stop">${I.stop}</button>`;
+      if (swapOpen) pc.innerHTML += `<div class="swaplist">${S.tracks.filter((t) => t.id !== run.id).map((t) => `<button class="pill" data-act="timer-to" data-id="${t.id}">${esc(t.name)}</button>`).join("")}</div>`;
       pc.hidden = false;
       if (r.paused != null) { $("#bunny").dataset.mood = $("#mascot").dataset.mood = "idle"; big.classList.add("paused"); } else big.classList.remove("paused");
     } else {
@@ -733,6 +745,7 @@
         : `<button class="ctag" data-act="course-rename" data-c="${esc(labelKey(o.course))}" title="tap to rename this class">${esc(courseLabel(o.course))}</button>`) : ""}
       ${o.done ? "" : (o.due ? `<button class="duebtn" data-act="edit-due" data-sid="${o.id}" title="change due date">${dueChip(o.due)}</button>` : `<button class="tchip" data-act="edit-due" data-sid="${o.id}" aria-label="set due date">+ due</button>`)}
       ${time}
+      ${o.done ? "" : `<button class="tchip later" data-act="later" data-sid="${o.id}" title="push it to another day">later</button>`}
       <button class="x" data-act="${act}-del" data-sid="${o.id}" ${extra} aria-label="remove">${I.x}</button>
     </li>`;
   }
@@ -1611,7 +1624,8 @@
     if (o.t) { if (targetFor(o.t, day) <= 0) dayPlan(day).targets[o.t.id] = o.t.target; }
     else if (o.day !== day) { dayPlan(o.day).tasks = dayPlan(o.day).tasks.filter((y) => y.id !== o.x.id); dayPlan(day).tasks.push(o.x); }
     if (quiet) return;
-    toast(`planned for ${dateWord(fromKey(day).getTime())}`);
+    const stays = o.x.due && day > todayKey() && o.x.due - Date.now() < 864e5;
+    toast(stays ? `planned for ${dateWord(fromKey(day).getTime())}, but it stays on today since it's due so soon` : `planned for ${dateWord(fromKey(day).getTime())}`);
     save(); render();
   }
   function reminderRows() {
@@ -1916,6 +1930,7 @@
           today: todayKey(),
           goals: S.goals.map((g) => ({ id: g.id, title: g.title, progress: goalPct(g), deadline: g.deadline || "", milestones: (g.milestones || []).map((m) => ({ id: m.id, text: m.text, fraction: msFrac(m) })) })),
           tracks: S.tracks.map((t) => ({ id: t.id, name: t.name })),
+          timer: S.running ? { track_id: S.running.id, track: (S.tracks.find((t) => t.id === S.running.id) || {}).name || "", minutes: Math.floor(elapsedMs() / 60e3) } : null,
           items: chatItems(),
           reminders: S.reminders.filter((r) => !r.done).map((r) => ({ id: r.id, text: r.text, date: r.on, days_early: r.early || 3 })),
         },
@@ -1993,6 +2008,8 @@
         editItem(a);
       } else if (a.type === "edit_reminder") {
         editReminder(a);
+      } else if (a.type === "switch_timer") {
+        switchTimer(a.track_id);
       } else if (a.type === "add_deadline") {
         const due = a.due_date ? fromKey(a.due_date).setHours(23, 59) : null;
         const t = S.tracks.find((x) => x.id === a.track_id);
@@ -2534,7 +2551,9 @@
     switch (b.dataset.act) {
       case "play": toggleTimer(id); return;
       case "pause": pauseResume(); break;
-      case "stop": stopTimer(); break;
+      case "stop": stopTimer(); swapOpen = false; break;
+      case "timer-swap": swapOpen = !swapOpen; break;
+      case "timer-to": { const t = S.tracks.find((x) => x.id === b.dataset.id); if (switchTimer(b.dataset.id)) toast(`now timing ${t.name}`); break; }
       case "skip-focus": finishFocus(); return;
       case "brk-start": if (S.brk) S.brk.start = Date.now(); break;
       case "brk-skip": finishBreak(true); return;
@@ -2828,10 +2847,13 @@
         break;
       }
       case "pin-done": { const r = S.reminders.find((x) => x.id === b.dataset.sid); if (r) { r.seen = true; toast("it'll come back the day before"); } break; }
-      case "rem-pick": {
+      case "later": case "rem-pick": {
+        const o = subOwner(b.dataset.sid);
+        const from = b.dataset.act === "later" ? shiftKey(viewDay < todayKey() ? todayKey() : viewDay, 1) : todayKey();
+        if (b.dataset.act === "later" && o && o.x.due && dueKey(o.x.due) < from) { toast(`it's due ${dateWord(o.x.due)}${timeWord(o.x.due)}, so it can't move past that`); return; }
         const inp = document.createElement("input");
-        inp.type = "date"; inp.min = todayKey();
-        { const o = subOwner(b.dataset.sid); if (o && o.x.due) inp.max = dueKey(o.x.due); }
+        inp.type = "date"; inp.min = from;
+        if (o && o.x.due) inp.max = dueKey(o.x.due);
         inp.style.cssText = "position:fixed;opacity:0;pointer-events:none;left:50%;top:40%";
         document.body.appendChild(inp);
         inp.addEventListener("change", () => { if (inp.value) planSub(b.dataset.sid, inp.value); inp.remove(); });

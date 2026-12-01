@@ -1004,3 +1004,16 @@ body.mini .music { position: absolute; width: 1px; height: 1px; overflow: hidden
 .addbtn { display: block; width: 100%; text-align: left; }
 button.ctag { cursor: pointer; }
 .ctag-edit { width: 110px; font-size: 14px; }
+
+/* switch what the timer is counting */
+.swapname { font: inherit; color: inherit; display: inline-flex; align-items: center; gap: 2px; border-radius: 999px; padding: 0 4px; }
+.swapname:hover { background: var(--wash); }
+.swapname svg { width: 14px; height: 14px; opacity: .5; transform: rotate(90deg); }
+.swaplist { flex-basis: 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
+.pomo-ctl { flex-wrap: wrap; }
+.tchip.later { border: 1.6px dashed var(--ink-2); }
+/* hover-only chips take no room until you hover, so titles never get squeezed */
+.item .tchip:not(.set) { max-width: 0; padding: 0; border-width: 0; overflow: hidden; }
+.item:hover .tchip:not(.set), .item .tchip:not(.set):focus-visible { max-width: 80px; padding: 0 8px 1px; border-width: 1.6px; }
+.item .txt, .item button.txt { min-width: 7em; }
+.subs .item { flex-wrap: wrap; }

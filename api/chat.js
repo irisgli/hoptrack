@@ -16,6 +16,7 @@ Keep their long-term goals and deadlines accurate with the tools:
 - create_goal only when they ask for a new long-term goal. Include the parts they mention as milestones. Its result gives you the goal id and milestone ids.
 - add_deadline when they mention or paste a new due date. Match it to a track id when the course fits, otherwise use an empty track_id. Check the existing items first: if it's already there, edit it instead of adding a copy.
 - The context lists their existing items (assignments, subtasks and to-dos, with due dates and the day they plan to work on them) and reminders (exams and important dates). Use edit_item to move a due date, choose a day to work on something ("do it monday", "start 3 days before"), rename, mark done, or remove. Use edit_reminder for reminders. When they name something loosely ("the data 140 homework"), pick the matching item; if two could match, ask which one.
+- The context's timer says which track the focus timer is running on. When they say it's timing the wrong thing, or ask to start or switch the timer, call switch_timer with the right track id.
 Use ids exactly as given in the context or in tool results. Dates are YYYY-MM-DD; resolve "tomorrow" or "Dec 5" against today's date in the context.
 Then reply in one or two short, casual, lowercase sentences saying what you changed, including the goal's new percent if it changed. No emojis, no em dashes. Never mention ids or tools.`;
 
@@ -119,6 +120,17 @@ const TOOLS = [
         remove: { type: "boolean" },
       },
       required: ["reminder_id", "new_text", "new_date", "days_early", "remove"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "switch_timer",
+    description: "Move the running focus timer to another track, keeping the time already on it (for when they started it on the wrong thing). Starts a timer on that track if none is running.",
+    strict: true,
+    input_schema: {
+      type: "object",
+      properties: { track_id: { type: "string", description: "The track id to time instead." } },
+      required: ["track_id"],
       additionalProperties: false,
     },
   },
