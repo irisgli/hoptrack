@@ -1017,3 +1017,11 @@ button.ctag { cursor: pointer; }
 .item:hover .tchip:not(.set), .item .tchip:not(.set):focus-visible { max-width: 80px; padding: 0 8px 1px; border-width: 1.6px; }
 .item .txt, .item button.txt { min-width: 7em; }
 .subs .item { flex-wrap: wrap; }
+
+/* pick a day: our own buttons, since the mac app never opens the built-in date popup */
+.daypick { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 60; width: min(380px, calc(100vw - 32px));
+  background: var(--solid); color: var(--ink); border: 1.6px solid var(--ink-2); border-radius: 18px; padding: 18px 18px 14px; box-shadow: 0 12px 40px rgba(0,0,0,.18); }
+.daypick-h { font-size: 17px; font-weight: 700; margin-bottom: 12px; overflow-wrap: anywhere; }
+.daypick-h small { display: block; font-size: 13px; opacity: .6; margin-top: 2px; }
+.daypick-days { display: flex; flex-wrap: wrap; gap: 8px; max-height: 50vh; overflow-y: auto; }
+.daypick-x { display: block; margin: 14px auto 0; font: inherit; font-size: 14px; opacity: .6; text-decoration: underline; }

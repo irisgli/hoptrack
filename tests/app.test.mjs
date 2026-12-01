@@ -1203,9 +1203,11 @@ test("'later' on a subtask pushes it to a day you pick, never past its due day",
   await a.page.click('.row[data-row="cs188"] [data-act="open"]');
   await a.page.hover('.panel .item:has([data-act="later"][data-sid="p5"])');
   await a.page.click('.panel [data-act="later"][data-sid="p5"]');
-  const lim = await a.page.$eval('body > input[type="date"]', (i) => [i.min, i.max]);
-  assert.deepEqual(lim, ["2026-11-29", "2026-12-04"], "from tomorrow up to the due day");
-  await a.page.evaluate(() => { const i = document.querySelector('body > input[type="date"]'); i.value = "2026-12-02"; i.dispatchEvent(new Event("change")); });
+  const days = await a.page.$$eval(".daypick [data-day]", (els) => els.map((e) => e.dataset.day));
+  assert.deepEqual([days[0], days.at(-1), days.length], ["2026-11-29", "2026-12-04", 6], "from tomorrow up to the due day");
+  assert.match(await a.text(".daypick"), /tmrw 11\/29.*fri 12\/4/);
+  await a.page.click('.daypick [data-day="2026-12-02"]');
+  assert.equal(await a.page.locator(".daypick").count(), 0, "picker closes");
   let s = await a.state();
   assert.equal(s.tracks[0].subs.find((x) => x.id === "p5").planOn, "2026-12-02");
   assert.equal(await a.page.locator('.panel [data-act="later"][data-sid="p5"]').count(), 0, "gone from today");
@@ -1216,8 +1218,45 @@ test("'later' on a subtask pushes it to a day you pick, never past its due day",
   await a.page.hover('.panel .item:has([data-act="later"][data-sid="hw"])');
   await a.page.click('.panel [data-act="later"][data-sid="hw"]');
   assert.match(await a.text(".toast"), /due today, 5pm/);
-  assert.equal(await a.page.locator('body > input[type="date"]').count(), 0, "no picker for something due today");
+  assert.equal(await a.page.locator(".daypick").count(), 0, "no picker for something due today");
   s = await a.state();
   assert.equal(s.tracks[0].subs.find((x) => x.id === "hw").planOn, undefined);
+  await a.close();
+});
+
+test("'pick a day' on a new-work reminder opens day buttons that move it, and cancel closes them", async () => {
+  const a = await open();
+  await a.sync();
+  const pick = a.page.locator('[data-act="rem-pick"]').first();
+  const sid = await pick.getAttribute("data-sid");
+  await pick.click();
+  assert.equal(await a.page.locator(".daypick").count(), 1, "the picker shows");
+  await a.page.click('[data-act="daypick-close"]');
+  assert.equal(await a.page.locator(".daypick").count(), 0);
+  await pick.click();
+  await a.page.mouse.click(5, 5);
+  assert.equal(await a.page.locator(".daypick").count(), 0, "clicking away closes it");
+  await a.page.click(`[data-act="rem-pick"][data-sid="${sid}"]`);
+  const day = await a.page.locator(".daypick [data-day]").last().getAttribute("data-day");
+  await a.page.click(`.daypick [data-day="${day}"]`);
+  const s = await a.state();
+  const x = s.tracks.flatMap((t) => t.subs).find((y) => y.id === sid) || Object.values(s.plan).flatMap((p) => p.tasks || []).find((y) => y.id === sid);
+  assert.equal(x.planOn, day);
+  assert.deepEqual(a.errors, []);
+  await a.close();
+});
+
+test("checking off a misc to-do moves it to the bottom, and unchecking puts it back", async () => {
+  const st = seedState({ plan: { "2026-11-28": { targets: {}, tasks: [
+    { id: "m1", text: "email advisor", done: false }, { id: "m2", text: "buy notebook", done: false }, { id: "m3", text: "laundry", done: false },
+  ] } } });
+  const a = await open({ state: st });
+  const order = () => a.page.$$eval('[data-drag="task:2026-11-28"]', (els) => els.map((e) => e.dataset.sid));
+  assert.deepEqual(await order(), ["m1", "m2", "m3"]);
+  await a.page.click('[data-act="task-check"][data-sid="m1"]');
+  assert.deepEqual(await order(), ["m2", "m3", "m1"], "done goes last");
+  await a.page.click('[data-act="task-check"][data-sid="m1"]');
+  assert.deepEqual(await order(), ["m1", "m2", "m3"], "back where it was");
+  assert.deepEqual(a.errors, []);
   await a.close();
 });

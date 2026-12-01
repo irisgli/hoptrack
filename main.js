@@ -2084,7 +2084,7 @@
         </div>${panel}`;
     }).join("");
 
-    const tasks = peekPlan(k).tasks;
+    const tasks = peekPlan(k).tasks.map((x, i) => [x, i]).sort((a, b) => (!!a[0].done - !!b[0].done) || a[1] - b[1]).map(([x]) => x); // done ones drop to the bottom
     const taskSec = `<div class="sec"><div class="sec-h">misc <small>one-off stuff, not part of a track</small></div><div class="box">
         ${tasks.length ? `<ul class="subs">${tasks.map((x) => itemRow(x, "task", "", `task:${k}`)).join("")}</ul>` : ""}
         ${tasks.length || miscAdding ? `<input class="addin" data-add="task" placeholder="add something" maxlength="120">` : `<button class="addbtn" data-act="misc-add">+ add something</button>`}
@@ -2536,6 +2536,11 @@
   }
 
   /* events */
+  // the day picker closes when you click anywhere else or press escape
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".daypick, [data-act=later], [data-act=rem-pick]")) document.querySelectorAll(".daypick").forEach((el) => el.remove());
+  }, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll(".daypick").forEach((el) => el.remove()); });
   document.addEventListener("click", (e) => {
     const b = e.target.closest("[data-act],[data-tab]");
     if (!b) return;
@@ -2851,17 +2856,23 @@
         const o = subOwner(b.dataset.sid);
         const from = b.dataset.act === "later" ? shiftKey(viewDay < todayKey() ? todayKey() : viewDay, 1) : todayKey();
         if (b.dataset.act === "later" && o && o.x.due && dueKey(o.x.due) < from) { toast(`it's due ${dateWord(o.x.due)}${timeWord(o.x.due)}, so it can't move past that`); return; }
-        const inp = document.createElement("input");
-        inp.type = "date"; inp.min = from;
-        if (o && o.x.due) inp.max = dueKey(o.x.due);
-        inp.style.cssText = "position:fixed;opacity:0;pointer-events:none;left:50%;top:40%";
-        document.body.appendChild(inp);
-        inp.addEventListener("change", () => { if (inp.value) planSub(b.dataset.sid, inp.value); inp.remove(); });
-        inp.addEventListener("blur", () => setTimeout(() => inp.remove(), 300));
-        try { inp.showPicker(); } catch (e) { inp.style.pointerEvents = "auto"; inp.focus(); }
+        // our own day buttons: the Mac app's web view never opens the built-in date popup
+        const last = o && o.x.due ? dueKey(o.x.due) : shiftKey(from, 20);
+        const days = [];
+        for (let d = from; d <= last && days.length < 21; d = shiftKey(d, 1)) days.push(d);
+        document.querySelectorAll(".daypick").forEach((el) => el.remove());
+        if (!days.length) { toast("there's no day left before it's due"); return; }
+        const pop = document.createElement("div");
+        pop.className = "daypick";
+        pop.setAttribute("role", "dialog");
+        pop.innerHTML = `<div class="daypick-h">move ${o ? `"${esc(o.x.text)}"` : "it"} to${o && o.x.due ? ` <small>due ${dateWord(o.x.due)}${timeWord(o.x.due)}</small>` : ""}</div>
+          <div class="daypick-days">${days.map((d) => `<button class="pill" data-act="rem-plan" data-sid="${b.dataset.sid}" data-day="${d}">${dateWord(fromKey(d).getTime())}</button>`).join("")}</div>
+          <button class="daypick-x" data-act="daypick-close">cancel</button>`;
+        document.body.appendChild(pop);
         return;
       }
-      case "rem-plan": planSub(b.dataset.sid, b.dataset.day); return;
+      case "daypick-close": document.querySelectorAll(".daypick").forEach((el) => el.remove()); return;
+      case "rem-plan": document.querySelectorAll(".daypick").forEach((el) => el.remove()); planSub(b.dataset.sid, b.dataset.day); return;
       case "rem-ok": { const o = subOwner(b.dataset.sid); if (o) o.x.headsUp = true; break; }
       case "rem-today": case "rem-keep": case "rem-skip": case "rem-done": case "rem-later": {
         const o = subOwner(b.dataset.sid);
